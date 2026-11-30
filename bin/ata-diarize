@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""ata-diarize: who spoke when, on one audio track (local, sherpa-onnx).
+
+  ata-diarize <16kHz-mono.wav> [--threshold 0.5] [--speakers N]
+
+Prints JSON: [{"start": seconds, "end": seconds, "speaker": 0}, ...]
+
+Runs inside ata's own virtualenv (~/.local/share/ata/venv) so the main pipeline
+stays stdlib-only; `ata` calls it and skips diarization if it isn't installed.
+"""
+
+import argparse
+import json
+import os
+import sys
+import wave
+from pathlib import Path
+
+import numpy as np
+import sherpa_onnx
+
+MODELS = Path.home() / ".local/share/ata/models"
+SEGMENTATION = MODELS / "sherpa-onnx-pyannote-segmentation-3-0/model.onnx"
+EMBEDDING = MODELS / "wespeaker_en_voxceleb_resnet34_LM.onnx"
+
+
+def read_wav(path):
+    with wave.open(str(path)) as w:
+        if w.getnchannels() != 1 or w.getsampwidth() != 2:
+            sys.exit("expected mono 16-bit WAV")
+        pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+        return pcm.astype(np.float32) / 32768.0, w.getframerate()
+
+
+def make_diarizer(args, provider):
+    threads = max(2, (os.cpu_count() or 4) - 2)
+    config = sherpa_onnx.OfflineSpeakerDiarizationConfig(
+        segmentation=sherpa_onnx.OfflineSpeakerSegmentationModelConfig(
+            pyannote=sherpa_onnx.OfflineSpeakerSegmentationPyannoteModelConfig(model=str(SEGMENTATION)),
+            num_threads=threads, provider=provider),
+        embedding=sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+            model=str(EMBEDDING), num_threads=threads, provider=provider),
+        clustering=sherpa_onnx.FastClusteringConfig(num_clusters=args.speakers, threshold=args.threshold),
+        min_duration_on=0.3,
+        min_duration_off=0.5,
+    )
+    if not config.validate():
+        return None
+    try:
+        return sherpa_onnx.OfflineSpeakerDiarization(config)
+    except Exception:
+        return None
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("wav")
+    # Cosine-distance threshold for merging clusters: higher → fewer speakers.
+    parser.add_argument("--threshold", type=float, default=float(os.environ.get("ATA_DIARIZE_THRESHOLD", 0.5)))
+    parser.add_argument("--speakers", type=int, default=-1, help="known number of speakers (-1 = auto)")
+    args = parser.parse_args()
+
+    diarizer = make_diarizer(args, "coreml")  # Apple Neural Engine/GPU: ~3x faster than CPU
+    if diarizer is None:
+        diarizer = make_diarizer(args, "cpu")
+    if diarizer is None:
+        sys.exit("invalid diarization config (models missing?)")
+
+    audio, rate = read_wav(args.wav)
+    if rate != diarizer.sample_rate:
+        sys.exit(f"expected {diarizer.sample_rate} Hz audio, got {rate}")
+    result = diarizer.process(audio).sort_by_start_time()
+    json.dump([{"start": round(r.start, 3), "end": round(r.end, 3), "speaker": r.speaker} for r in result],
+              sys.stdout)
+
+
+if __name__ == "__main__":
+    main()

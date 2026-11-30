@@ -13,6 +13,8 @@ the menu bar app doesn't see your shell's environment, so prefer the file):
   ATA_BRAIN   second brain folder (default ~/second-brain)
   ATA_LANG    spoken language for Whisper (default pt; "auto" to detect)
   ATA_OWNER   your name, so the summary knows who "Eu" is (optional)
+  ATA_DIARIZE set to 0 to skip telling apart the other participants
+  ATA_DIARIZE_THRESHOLD  speaker clustering threshold (default 0.5; lower = more speakers)
 """
 
 import datetime as dt
@@ -50,8 +52,11 @@ WHISPER_MODEL = MODELS / "ggml-large-v3-turbo-q5_0.bin"
 VAD_MODEL = MODELS / "ggml-silero-v5.1.2.bin"
 LANG = os.environ.get("ATA_LANG", "pt")
 OWNER = os.environ.get("ATA_OWNER", "").strip()
+DIARIZE = os.environ.get("ATA_DIARIZE", "1") != "0"
 REPO = Path(__file__).resolve().parent.parent
 RECORDER = REPO / "macos/.build/out/Products/Release/ata-rec"
+DIARIZE_SCRIPT = REPO / "bin/ata-diarize"
+DIARIZE_PYTHON = HOME / ".local/share/ata/venv/bin/python"
 
 # Phrases Whisper hallucinates over silence or music, especially in Portuguese.
 HALLUCINATIONS = re.compile(
@@ -99,26 +104,62 @@ def duration_seconds(path):
         return 0.0
 
 
-def transcribe(wav, tmp):
-    """Return [(start_ms, end_ms, text)] for one track."""
+def to_16k(wav, tmp):
+    """16 kHz mono 16-bit copy for Whisper and diarization, or None if the track is empty."""
     if not wav.exists() or wav.stat().st_size < 10_000:
-        return []
+        return None
     mono = tmp / (wav.stem + "16k.wav")
     run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(wav),
          "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(mono)])
-    out_base = tmp / wav.stem
+    return mono
+
+
+def transcribe(mono):
+    """Return word-level [(start_ms, end_ms, word)] for one track.
+
+    Whisper's VAD skips silence, which avoids hallucinations, but it maps times back to
+    the real timeline per *segment*: a sentence spanning a pause gets one wrong start
+    time, so lines land out of order and on the wrong speaker. With one word per
+    segment (-ml 1, split on word) every word is mapped on its own. The only word that
+    still absorbs the pause is the first one after it, whose *end* is right."""
+    if mono is None:
+        return []
+    out_base = mono.with_suffix("")
     run(["whisper-cli", "-m", str(WHISPER_MODEL), "-l", LANG,
-         "--vad", "-vm", str(VAD_MODEL), "-sns",
+         "--vad", "-vm", str(VAD_MODEL), "-sns", "-ml", "1", "-sow",
          "-t", str(max(4, (os.cpu_count() or 8) - 2)),
          "-np", "-oj", "-of", str(out_base), "-f", str(mono)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     data = json.loads((out_base.with_suffix(".json")).read_text(errors="replace"))
-    segments = []
+    words = []
     for seg in data.get("transcription", []):
         text = seg["text"].strip()
-        if text and not HALLUCINATIONS.search(text):
-            segments.append((seg["offsets"]["from"], seg["offsets"]["to"], text))
-    return segments
+        if not text:
+            continue
+        start, end = seg["offsets"]["from"], seg["offsets"]["to"]
+        if end - start > 1500:
+            start = end - 600
+        words.append((start, end, text))
+    return words
+
+
+def utterances(words, gap_ms=1000):
+    """Group words into utterances: [(start_ms, end_ms, text, who)], splitting on pauses
+    and on speaker changes. Drops utterances that are known Whisper hallucinations."""
+    groups = []
+    for start, end, text, who in words:
+        last = groups[-1] if groups else None
+        if last and last[3] == who and start - last[1] <= gap_ms:
+            last[1] = end
+            last[2].append(text)
+        else:
+            groups.append([start, end, [text], who])
+    result = []
+    for start, end, texts, who in groups:
+        text = " ".join(texts)
+        if not HALLUCINATIONS.search(text):
+            result.append((start, end, text, who))
+    return result
 
 
 def norm(text):
@@ -127,21 +168,88 @@ def norm(text):
 
 def drop_echo(mine, others):
     """Without headphones the mic also picks up the other side through the speakers.
-    Drop mic segments that repeat, at the same moment, what came through system audio."""
+    Drop my utterances that repeat, at the same moment, what came through system audio."""
     kept = []
-    for start, end, text in mine:
+    for start, end, text, who in mine:
         echo = any(
             s < end + 2000 and e > start - 2000
             and difflib.SequenceMatcher(None, norm(text), norm(t)).ratio() > 0.6
-            for s, e, t in others)
+            for s, e, t, _ in others)
         if not echo:
-            kept.append((start, end, text))
+            kept.append((start, end, text, who))
     return kept
 
 
+def start_diarization(mono):
+    """Start telling apart the voices in the other participants' track, in the
+    background (it runs on the Neural Engine/CPU while Whisper uses the GPU)."""
+    if not (DIARIZE and mono and DIARIZE_PYTHON.exists() and DIARIZE_SCRIPT.exists()):
+        return None
+    return subprocess.Popen([str(DIARIZE_PYTHON), str(DIARIZE_SCRIPT), str(mono)],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+
+def finish_diarization(proc):
+    """[(start_ms, end_ms, speaker_id)] or None."""
+    if proc is None:
+        return None
+    out, _ = proc.communicate()
+    if proc.returncode != 0:
+        log("separação de vozes falhou; a usar \"Outros\"")
+        return None
+    try:
+        return [(int(t["start"] * 1000), int(t["end"] * 1000), t["speaker"]) for t in json.loads(out)]
+    except (ValueError, KeyError):
+        return None
+
+
+def label_speakers(words, turns):
+    """Attach a speaker label to each of the others' words: "Pessoa N" by order of
+    first appearance, picking the voice that overlaps the word the most."""
+    if not turns:
+        return [(s, e, t, "Outros") for s, e, t in words]
+    speakers = []
+    for start, end, _ in words:
+        # A word's start time is the unreliable part (it can absorb a preceding pause),
+        # so attribute it by its last 300 ms.
+        tail = max(start, end - 300)
+        overlap = {}
+        for ts, te, spk in turns:
+            o = min(end, te) - max(tail, ts)
+            if o > 0:
+                overlap[spk] = overlap.get(spk, 0) + o
+        if overlap:
+            speakers.append(max(overlap, key=overlap.get))
+        else:  # VAD/diarization boundaries differ slightly: take the nearest turn within 1.5s
+            dist, spk = min((min(abs(start - te), abs(ts - end)), spk) for ts, te, spk in turns)
+            speakers.append(spk if dist <= 1500 else None)
+
+    # After a short pause, Whisper's VAD mapping leaves the first word of the next turn
+    # glued to the end of the previous one ("…segunda-feira. No | engine area…").
+    # If the previous word ends a sentence and the next word is someone else's, this
+    # word starts that new turn.
+    for i in range(1, len(words) - 1):
+        if (speakers[i] == speakers[i - 1] != speakers[i + 1]
+                and words[i - 1][2].endswith((".", "?", "!"))
+                and words[i + 1][0] - words[i][1] < 2000):
+            speakers[i] = speakers[i + 1]
+
+    names = {}
+    labeled = []
+    for (start, end, text), spk in zip(words, speakers):
+        if spk is None:
+            labeled.append((start, end, text, "Outros"))
+            continue
+        if spk not in names:
+            names[spk] = f"Pessoa {len(names) + 1}"
+        labeled.append((start, end, text, names[spk]))
+    return labeled
+
+
 def merge(mine, others):
-    """Interleave both tracks by time and group consecutive lines from the same side."""
-    events = sorted([(s, "Eu", t) for s, _, t in mine] + [(s, "Outros", t) for s, _, t in others])
+    """Interleave both tracks' utterances by time and group consecutive ones from the
+    same speaker into paragraphs."""
+    events = sorted([(s, who, t) for s, _, t, who in mine + others])
     blocks = []
     for start, who, text in events:
         if blocks and blocks[-1][1] == who:
@@ -175,13 +283,21 @@ TRANSCRIÇÃO:
 """
 
 
-def summarize(transcript, title_hint):
+SPEAKERS_PROMPT = """
+"Pessoa 1", "Pessoa 2"… são vozes diferentes separadas automaticamente (pode haver erros).
+Acrescenta a chave "falantes": objeto que mapeia cada "Pessoa N" para o nome real dessa pessoa
+SÓ se for claro pela conversa (ex.: alguém responde a "Pedro, consegues…?"); caso contrário null.
+"""
+
+
+def summarize(transcript, title_hint, speakers=()):
     if not shutil.which("claude"):
         log("claude CLI não encontrado; sem resumo")
         return None
     prompt = SUMMARY_PROMPT.format(
         owner=OWNER or "o dono destas notas",
-        hint=f'O utilizador indicou o tema: "{title_hint}".\n' if title_hint else "")
+        hint=(f'O utilizador indicou o tema: "{title_hint}".\n' if title_hint else "")
+        + (SPEAKERS_PROMPT if speakers else ""))
     try:
         out = subprocess.run(
             ["claude", "-p", "--model", "sonnet"],
@@ -194,6 +310,16 @@ def summarize(transcript, title_hint):
 
 
 # ---------------------------------------------------------------- note
+
+def apply_speaker_names(transcript, names):
+    """Replace "Pessoa N" labels with the names Claude could infer from the conversation."""
+    if not isinstance(names, dict):
+        return transcript
+    for label, name in names.items():
+        if name and isinstance(name, str) and re.fullmatch(r"Pessoa \d+", label):
+            transcript = transcript.replace(f"] {label}:**", f"] {name.strip()}:**")
+    return transcript
+
 
 def slugify(text):
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
@@ -242,16 +368,25 @@ def process(folder, title_hint=None, with_summary=True):
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
+        mic16, system16 = to_16k(mic, tmp), to_16k(system, tmp)
+        diarization = start_diarization(system16)
         log("a transcrever o teu microfone…")
-        mine = transcribe(mic, tmp)
+        mine = transcribe(mic16)
         log("a transcrever os outros participantes…")
-        others = transcribe(system, tmp)
+        others = transcribe(system16)
+        if diarization:
+            log("a separar as vozes dos outros participantes…")
+        turns = finish_diarization(diarization)
+    mine = utterances([(s, e, t, "Eu") for s, e, t in mine])
+    others = utterances(label_speakers(others, turns))
+    speakers = sorted({who for *_, who in others if who.startswith("Pessoa ")})
     transcript = merge(drop_echo(mine, others), others)
 
     summary = None
     if with_summary and transcript:
         log("a resumir com o Claude…")
-        summary = summarize(transcript, title_hint)
+        summary = summarize(transcript, title_hint, speakers)
+        transcript = apply_speaker_names(transcript, (summary or {}).get("falantes"))
 
     stem = f"{when:%Y-%m-%d-%H%M}-" + slugify((summary or {}).get("titulo") or title_hint or "reuniao")
     AUDIO.mkdir(parents=True, exist_ok=True)

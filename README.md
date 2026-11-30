@@ -7,8 +7,11 @@ second brain you can query with Claude.
 
 - **No bot joins your call.** Ata captures your microphone and the Mac's system audio (Zoom, Meet,
   Teams, anything) using Core Audio process taps. No virtual audio driver needed.
-- **"Me" vs "others" for free.** The mic and system audio are recorded as separate tracks, so the
-  transcript knows who's speaking on your side vs. the other side.
+- **Who said what.** The mic and system audio are recorded as separate tracks, so your own voice is
+  always "Eu". The other participants are told apart locally with
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) speaker diarization ("Pessoa 1", "Pessoa 2"…),
+  and Claude replaces those labels with real names when the conversation makes them clear
+  ("Pedro, can you…?").
 - **Private by default.** Transcription runs on-device with
   [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (large-v3-turbo + Silero VAD).
   Only the optional summary step sends the transcript to Claude, and you can turn it off.
@@ -27,15 +30,18 @@ Ata.app (menu bar)  ──►  mic.wav + system.wav  ──►  whisper.cpp (loc
 ```
 
 1. **Record:** the menu bar app (or `ata` in a terminal) records both tracks.
-2. **Transcribe:** each track goes through Whisper with voice activity detection. Common Whisper
-   hallucinations over silence are filtered out. If you're not wearing headphones, the mic picks up
+2. **Transcribe and separate voices:** each track goes through Whisper with voice activity
+   detection, at word level so every word lands at the right time. Meanwhile the other side's track
+   is diarized (pyannote segmentation + WeSpeaker embeddings, on the Neural Engine via CoreML), and
+   each word is attributed to the voice speaking at that moment. Common Whisper hallucinations over
+   silence are filtered out. If you're not wearing headphones, the mic picks up
    the other side through your speakers; those echoed segments are detected and dropped.
 3. **Summarize:** `claude -p` turns the transcript into a title, summary, decisions, action items
    (as a checklist), topics, participants and tags.
 4. **File:** a Markdown note with YAML frontmatter, plus an `.m4a` (~30 MB/hour). The raw WAVs are
    deleted.
 
-**Long meetings:** a one-hour meeting is processed in about 3 minutes on an M-series Mac
+**Long meetings:** a one-hour meeting is processed in about 5–6 minutes on an M-series Mac (including speaker separation)
 (~1 GB of temporary WAV, a ~25 MB `.m4a` kept). If you switch microphones or headphones mid-call, the
 recorder restarts capture on the new device and pads the gap with silence, so both tracks stay
 aligned. The Mac won't idle-sleep while recording, and if the app or the Mac crashes, the partial
@@ -60,8 +66,8 @@ cd ata
 open ~/Applications/Ata.app
 ```
 
-`install.sh` installs `ffmpeg` and `whisper-cpp`, downloads the models (~550 MB) to
-`~/.local/share/ata/models`, builds `Ata.app` into `~/Applications`, links the `ata` CLI into
+`install.sh` installs `ffmpeg` and `whisper-cpp`, downloads the models (~600 MB) to
+`~/.local/share/ata/models`, sets up a small virtualenv for speaker separation, builds `Ata.app` into `~/Applications`, links the `ata` CLI into
 `~/.local/bin`, and creates `~/second-brain` with a `CLAUDE.md` that explains the notes to Claude.
 
 On the first recording macOS asks for **Microphone** and **System Audio Recording** permissions.
@@ -108,6 +114,8 @@ or as environment variables for the CLI.
 | `ATA_BRAIN` | `~/second-brain` | Where notes and audio are stored                |
 | `ATA_LANG`  | `pt`             | Spoken language for Whisper (`auto` to detect)  |
 | `ATA_OWNER` | (none)           | Your name, so the summary knows who "Eu" is     |
+| `ATA_DIARIZE` | `1`            | `0` to skip separating the other participants   |
+| `ATA_DIARIZE_THRESHOLD` | `0.5` | Voice clustering threshold: lower → more speakers |
 
 ## A note on consent
 
@@ -118,6 +126,7 @@ participants know you're recording.
 
 ```
 bin/ata                     processing pipeline + CLI (Python 3, stdlib only)
+bin/ata-diarize             speaker diarization (sherpa-onnx, runs in its own virtualenv)
 macos/Sources/AtaCore       recorder: mic + Core Audio process tap → WAV
 macos/Sources/ata-rec       CLI recorder
 macos/Sources/AtaBar        menu bar app

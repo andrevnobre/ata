@@ -27,6 +27,16 @@ fetch() {
 fetch https://huggingface.co/ggerganov/whisper.cpp/resolve/main ggml-large-v3-turbo-q5_0.bin
 fetch https://huggingface.co/ggml-org/whisper-vad/resolve/main ggml-silero-v5.1.2.bin
 
+step "Installing speaker separation (sherpa-onnx, in its own virtualenv)"
+VENV="$HOME/.local/share/ata/venv"
+[[ -x "$VENV/bin/python" ]] || python3 -m venv "$VENV"
+"$VENV/bin/pip" install -q --upgrade pip
+"$VENV/bin/pip" install -q sherpa-onnx numpy
+SHERPA=https://github.com/k2-fsa/sherpa-onnx/releases/download
+[[ -f "$MODELS/sherpa-onnx-pyannote-segmentation-3-0/model.onnx" ]] \
+  || curl -L --fail "$SHERPA/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2" | tar xj -C "$MODELS"
+fetch "$SHERPA/speaker-recongition-models" wespeaker_en_voxceleb_resnet34_LM.onnx
+
 step "Building the recorder and Ata.app"
 ./macos/scripts/build-app.sh
 

@@ -244,27 +244,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func refreshStatus() {
         guard let button = statusItem?.button else { return }
         let symbol: String
+        var color: NSColor?  // tints only the symbol; the title keeps the menu bar's own text color
         var title = ""
         if let started = recorder?.startedAt {
             symbol = "record.circle.fill"
+            color = .systemRed
             let secs = Int(Date().timeIntervalSince(started))
             title = secs >= 3600
                 ? String(format: " %d:%02d:%02d", secs / 3600, secs % 3600 / 60, secs % 60)
                 : String(format: " %02d:%02d", secs / 60, secs % 60)
-            button.contentTintColor = .systemRed
         } else if !inFlight.isEmpty {
             symbol = "hourglass"
-            button.contentTintColor = nil
         } else if !micApps.isEmpty {
             symbol = "waveform.badge.mic"
-            button.contentTintColor = .systemOrange
+            color = .systemOrange
         } else {
             symbol = "waveform"
-            button.contentTintColor = nil
         }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Ata")
+        var image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Ata")
             ?? NSImage(systemSymbolName: "waveform", accessibilityDescription: "Ata")
-        image?.isTemplate = true
+        if let color {
+            image = image?.withSymbolConfiguration(NSImage.SymbolConfiguration(paletteColors: [color]))
+            image?.isTemplate = false
+        } else {
+            image?.isTemplate = true  // adapts to light/dark menu bar
+        }
+        button.contentTintColor = nil
         button.image = image
         button.imagePosition = .imageLeading
         button.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
