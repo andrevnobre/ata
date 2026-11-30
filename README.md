@@ -94,6 +94,9 @@ cd ~/second-brain && claude
 
 ## Configuration
 
+Set these in `~/.config/ata/env` (one `KEY=value` per line), which both the app and the CLI read,
+or as environment variables for the CLI.
+
 | Variable    | Default          | Meaning                                         |
 |-------------|------------------|-------------------------------------------------|
 | `ATA_BRAIN` | `~/second-brain` | Where notes and audio are stored                |

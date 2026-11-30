@@ -8,7 +8,8 @@
 Audio and transcription never leave the Mac. Only the summary uses Claude
 (through `claude -p`), and it can be turned off with --no-summary.
 
-Environment:
+Settings come from the environment or from ~/.config/ata/env (KEY=VALUE lines;
+the menu bar app doesn't see your shell's environment, so prefer the file):
   ATA_BRAIN   second brain folder (default ~/second-brain)
   ATA_LANG    spoken language for Whisper (default pt; "auto" to detect)
   ATA_OWNER   your name, so the summary knows who "Eu" is (optional)
@@ -27,6 +28,19 @@ import unicodedata
 from pathlib import Path
 
 HOME = Path.home()
+
+
+def load_config(path=HOME / ".config/ata/env"):
+    """KEY=VALUE lines; real environment variables win."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and not key.startswith("#"):
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+load_config()
 BRAIN = Path(os.environ.get("ATA_BRAIN", HOME / "second-brain"))
 MEETINGS = BRAIN / "reunioes"
 AUDIO = MEETINGS / "audio"
