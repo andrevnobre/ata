@@ -3,6 +3,11 @@
 //
 // System audio uses Core Audio process taps (macOS 14.2+): no virtual driver and
 // no bot joining the call. Separate tracks give us "me" vs "others" for free.
+//
+// Meetings are long and devices change mid-call (AirPods connect, headphones get
+// unplugged), which silently stops Core Audio / AVAudioEngine IO. A watchdog
+// notices a track that stopped receiving audio, restarts capture on the current
+// devices, and pads the gap with silence so both tracks stay aligned in time.
 
 import AVFoundation
 import CoreAudio
@@ -29,29 +34,133 @@ public func getProperty<T>(_ object: AudioObjectID, _ selector: AudioObjectPrope
     return value
 }
 
+func log(_ message: String) {
+    FileHandle.standardError.write("ata: \(message)\n".data(using: .utf8)!)
+}
+
+// MARK: - Track writer
+
+/// Writes one track as 48 kHz 16-bit WAV, converting whatever format the device
+/// delivers, and can pad silence up to wall-clock time after a dropout.
+final class TrackWriter {
+    static let sampleRate = 48_000.0
+
+    private let format: AVAudioFormat  // processing format: float32, non-interleaved
+    private var file: AVAudioFile?
+    private var converter: AVAudioConverter?
+    private var converterInput: AVAudioFormat?
+    private var frames: AVAudioFramePosition = 0
+    private var lastWrite = Date()
+    private let started = Date()
+    private let lock = NSLock()
+
+    init(url: URL, channels: AVAudioChannelCount) throws {
+        format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate,
+                               channels: channels, interleaved: false)!
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: Self.sampleRate,
+            AVNumberOfChannelsKey: channels,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+        file = try AVAudioFile(forWriting: url, settings: settings,
+                               commonFormat: .pcmFormatFloat32, interleaved: false)
+    }
+
+    var secondsSinceLastWrite: TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return Date().timeIntervalSince(lastWrite)
+    }
+
+    func write(_ buffer: AVAudioPCMBuffer) {
+        lock.lock(); defer { lock.unlock() }
+        guard let file, buffer.frameLength > 0 else { return }
+        var output = buffer
+        if buffer.format != format {
+            if converterInput != buffer.format {
+                converter = AVAudioConverter(from: buffer.format, to: format)
+                converterInput = buffer.format
+            }
+            let ratio = format.sampleRate / buffer.format.sampleRate
+            guard let converter,
+                  let converted = AVAudioPCMBuffer(
+                      pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64)
+            else { return }
+            var fed = false
+            var error: NSError?
+            converter.convert(to: converted, error: &error) { _, status in
+                if fed { status.pointee = .noDataNow; return nil }
+                fed = true
+                status.pointee = .haveData
+                return buffer
+            }
+            if error != nil { return }
+            output = converted
+        }
+        try? file.write(from: output)
+        frames += AVAudioFramePosition(output.frameLength)
+        lastWrite = Date()
+    }
+
+    /// Writes silence so the track's length matches the time since recording started.
+    func padToNow() {
+        lock.lock(); defer { lock.unlock() }
+        guard let file else { return }
+        var missing = AVAudioFramePosition(Date().timeIntervalSince(started) * Self.sampleRate) - frames
+        guard missing > AVAudioFramePosition(Self.sampleRate / 10) else { return }
+        log("padding \(String(format: "%.1f", Double(missing) / Self.sampleRate))s of silence after a dropout")
+        while missing > 0 {
+            let chunk = AVAudioFrameCount(min(missing, AVAudioFramePosition(Self.sampleRate)))
+            guard let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: chunk) else { return }
+            silence.frameLength = chunk
+            for ch in 0..<Int(format.channelCount) {
+                memset(silence.floatChannelData![ch], 0, Int(chunk) * MemoryLayout<Float>.size)
+            }
+            try? file.write(from: silence)
+            frames += AVAudioFramePosition(chunk)
+            missing -= AVAudioFramePosition(chunk)
+        }
+        lastWrite = Date()
+    }
+
+    func close() {
+        lock.lock(); file = nil; lock.unlock()
+    }
+}
+
 // MARK: - System audio (process tap)
 
 final class SystemRecorder {
     private var tapID = AudioObjectID(kAudioObjectUnknown)
+    private var tapUUID = UUID()
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
-    private var file: AVAudioFile?
-    private let queue = DispatchQueue(label: "ata.system", qos: .userInitiated)
+    private(set) var writer: TrackWriter?
+    private let ioQueue = DispatchQueue(label: "ata.system.io", qos: .userInitiated)
 
     func start(url: URL) throws {
-        do { try startUnsafe(url: url) } catch { stop(); throw error }
+        do {
+            writer = try TrackWriter(url: url, channels: 2)
+            // Global stereo tap of every process; nothing excluded.
+            let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+            desc.uuid = tapUUID
+            desc.name = "ata"
+            desc.isPrivate = true
+            desc.muteBehavior = .unmuted
+            try check(AudioHardwareCreateProcessTap(desc, &tapID),
+                      "Creating the system audio tap (is 'System Audio Recording' allowed?)")
+            try startDevice()
+        } catch {
+            stop()
+            throw error
+        }
     }
 
-    private func startUnsafe(url: URL) throws {
-        // Global stereo tap of every process; nothing excluded.
-        let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-        desc.uuid = UUID()
-        desc.name = "ata"
-        desc.isPrivate = true
-        desc.muteBehavior = .unmuted
-        try check(AudioHardwareCreateProcessTap(desc, &tapID),
-                  "Creating the system audio tap (is 'System Audio Recording' allowed?)")
-
+    /// Aggregate device = current default output (as clock) + our tap.
+    private func startDevice() throws {
         let outputDevice: AudioObjectID = try getProperty(
             AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultSystemOutputDevice,
             AudioObjectID(kAudioObjectUnknown))
@@ -67,7 +176,7 @@ final class SystemRecorder {
             kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID as String]],
             kAudioAggregateDeviceTapListKey: [[
                 kAudioSubTapDriftCompensationKey: true,
-                kAudioSubTapUIDKey: desc.uuid.uuidString,
+                kAudioSubTapUIDKey: tapUUID.uuidString,
             ]],
         ]
         try check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID),
@@ -78,19 +187,16 @@ final class SystemRecorder {
         guard let format = AVAudioFormat(streamDescription: &asbd) else {
             throw RecorderError("unsupported system audio format")
         }
-        file = try AVAudioFile(forWriting: url, settings: format.settings,
-                               commonFormat: .pcmFormatFloat32, interleaved: format.isInterleaved)
-
-        try check(AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) { [weak self] _, input, _, _, _ in
-            guard let self, let file = self.file,
-                  let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil)
+        let writer = self.writer
+        try check(AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, ioQueue) { _, input, _, _, _ in
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil)
             else { return }
-            try? file.write(from: buffer)
+            writer?.write(buffer)
         }, "AudioDeviceCreateIOProcIDWithBlock")
         try check(AudioDeviceStart(aggregateID, procID), "AudioDeviceStart")
     }
 
-    func stop() {
+    private func stopDevice() {
         if let procID {
             AudioDeviceStop(aggregateID, procID)
             AudioDeviceDestroyIOProcID(aggregateID, procID)
@@ -100,39 +206,71 @@ final class SystemRecorder {
             AudioHardwareDestroyAggregateDevice(aggregateID)
             aggregateID = AudioObjectID(kAudioObjectUnknown)
         }
+    }
+
+    /// Called by the watchdog when no audio arrived for a while (e.g. the output device went away).
+    func restart() {
+        log("system audio stalled; restarting on the current output device")
+        stopDevice()
+        writer?.padToNow()
+        do { try startDevice() } catch { log("system audio restart failed: \(error.localizedDescription)") }
+    }
+
+    func stop() {
+        stopDevice()
         if tapID != kAudioObjectUnknown {
             AudioHardwareDestroyProcessTap(tapID)
             tapID = AudioObjectID(kAudioObjectUnknown)
         }
-        queue.sync { file = nil }  // flushes and closes the WAV
+        writer?.close()
     }
 }
 
 // MARK: - Microphone
 
 final class MicRecorder {
-    private let engine = AVAudioEngine()
-    private var file: AVAudioFile?
-    private let lock = NSLock()
+    private var engine = AVAudioEngine()
+    private var observer: NSObjectProtocol?
+    private(set) var writer: TrackWriter?
+    /// Set by MeetingRecorder so a device change triggers a restart on its control queue.
+    var onConfigurationChange: (() -> Void)?
 
     func start(url: URL) throws {
+        writer = try TrackWriter(url: url, channels: 1)
+        try startEngine()
+    }
+
+    private func startEngine() throws {
+        engine = AVAudioEngine()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         if format.sampleRate == 0 { throw RecorderError("no microphone available (or permission denied)") }
-        file = try AVAudioFile(forWriting: url, settings: format.settings,
-                               commonFormat: .pcmFormatFloat32, interleaved: format.isInterleaved)
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
-            guard let self else { return }
-            self.lock.lock(); defer { self.lock.unlock() }
-            try? self.file?.write(from: buffer)
-        }
-        do { try engine.start() } catch { stop(); throw error }
+        let writer = self.writer
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in writer?.write(buffer) }
+        observer = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in self?.onConfigurationChange?() }
+        engine.prepare()
+        try engine.start()
+    }
+
+    private func stopEngine() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+    }
+
+    func restart() {
+        log("microphone changed or stalled; restarting on the current input device")
+        stopEngine()
+        writer?.padToNow()
+        do { try startEngine() } catch { log("microphone restart failed: \(error.localizedDescription)") }
     }
 
     func stop() {
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        lock.lock(); file = nil; lock.unlock()
+        stopEngine()
+        writer?.close()
     }
 }
 
@@ -143,6 +281,13 @@ public final class MeetingRecorder {
     public private(set) var startedAt: Date?
     private let system = SystemRecorder()
     private let mic = MicRecorder()
+    private let control = DispatchQueue(label: "ata.recorder.control")
+    private var watchdog: DispatchSourceTimer?
+    private var activity: NSObjectProtocol?
+
+    /// Seconds without audio before a track is considered stalled. Both taps deliver
+    /// buffers (zeros) even in silence, so a gap means IO actually stopped.
+    private static let stallSeconds: TimeInterval = 3
 
     public init(folder: URL) { self.folder = folder }
 
@@ -168,10 +313,34 @@ public final class MeetingRecorder {
             throw error
         }
         startedAt = Date()
+        // A quiet hour-long call shouldn't let the Mac idle-sleep mid-recording.
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: [.idleSystemSleepDisabled, .userInitiated], reason: "Recording a meeting")
+
+        mic.onConfigurationChange = { [weak self] in
+            // Let the new device settle before reopening it.
+            self?.control.asyncAfter(deadline: .now() + 0.5) { self?.mic.restart() }
+        }
+        let timer = DispatchSource.makeTimerSource(queue: control)
+        timer.schedule(deadline: .now() + 5, repeating: 2)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            if (self.system.writer?.secondsSinceLastWrite ?? 0) > Self.stallSeconds { self.system.restart() }
+            if (self.mic.writer?.secondsSinceLastWrite ?? 0) > Self.stallSeconds { self.mic.restart() }
+        }
+        timer.resume()
+        watchdog = timer
     }
 
     public func stop() {
-        mic.stop()
-        system.stop()
+        control.sync {
+            watchdog?.cancel()
+            watchdog = nil
+            mic.onConfigurationChange = nil
+            mic.stop()
+            system.stop()
+        }
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
     }
 }

@@ -35,6 +35,12 @@ Ata.app (menu bar)  ──►  mic.wav + system.wav  ──►  whisper.cpp (loc
 4. **File:** a Markdown note with YAML frontmatter, plus an `.m4a` (~30 MB/hour). The raw WAVs are
    deleted.
 
+**Long meetings:** a one-hour meeting is processed in about 3 minutes on an M-series Mac
+(~1 GB of temporary WAV, a ~25 MB `.m4a` kept). If you switch microphones or headphones mid-call, the
+recorder restarts capture on the new device and pads the gap with silence, so both tracks stay
+aligned. The Mac won't idle-sleep while recording, and if the app or the Mac crashes, the partial
+recording is kept and can be processed later.
+
 The menu bar app also notices when another app starts using the microphone (a call starting) and
 offers to record, and nudges you to stop when the call ends.
 
