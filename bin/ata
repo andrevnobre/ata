@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""ata: record meetings, transcribe them locally and file them in your second brain.
+
+  ata ["optional title"]           record (Ctrl+C to stop), then process
+  ata process <folder> [title]     (re)process an existing recording
+  ata --no-summary ...             don't send the transcript to Claude for a summary
+
+Audio and transcription never leave the Mac. Only the summary uses Claude
+(through `claude -p`), and it can be turned off with --no-summary.
+
+Environment:
+  ATA_BRAIN   second brain folder (default ~/second-brain)
+  ATA_LANG    spoken language for Whisper (default pt; "auto" to detect)
+  ATA_OWNER   your name, so the summary knows who "Eu" is (optional)
+"""
+
+import datetime as dt
+import difflib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unicodedata
+from pathlib import Path
+
+HOME = Path.home()
+BRAIN = Path(os.environ.get("ATA_BRAIN", HOME / "second-brain"))
+MEETINGS = BRAIN / "reunioes"
+AUDIO = MEETINGS / "audio"
+RECORDINGS = BRAIN / ".ata" / "recordings"
+MODELS = HOME / ".local/share/ata/models"
+WHISPER_MODEL = MODELS / "ggml-large-v3-turbo-q5_0.bin"
+VAD_MODEL = MODELS / "ggml-silero-v5.1.2.bin"
+LANG = os.environ.get("ATA_LANG", "pt")
+OWNER = os.environ.get("ATA_OWNER", "").strip()
+REPO = Path(__file__).resolve().parent.parent
+RECORDER = REPO / "macos/.build/out/Products/Release/ata-rec"
+
+# Phrases Whisper hallucinates over silence or music, especially in Portuguese.
+HALLUCINATIONS = re.compile(
+    r"amara\.org|legendas? (pela|por)|obrigad[oa] por assistir|inscreva-se|"
+    r"subtitles by|^\W*(música|music|aplausos)\W*$",
+    re.IGNORECASE,
+)
+
+
+def log(msg):
+    print(f"\033[2m›\033[0m {msg}", flush=True)
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, check=True, **kw)
+
+
+# ---------------------------------------------------------------- recording
+
+def record():
+    if not RECORDER.exists():
+        sys.exit(f"recorder not built: cd {REPO}/macos && swift build -c release")
+    folder = RECORDINGS / dt.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    folder.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.Popen([str(RECORDER), str(folder)])
+    try:
+        proc.wait()
+    except KeyboardInterrupt:
+        # Ctrl+C also reaches the recorder (same process group); wait for it to close the WAVs.
+        proc.wait()
+    if proc.returncode != 0:
+        sys.exit(f"recorder exited with an error ({proc.returncode})")
+    return folder
+
+
+# ---------------------------------------------------------------- transcription
+
+def duration_seconds(path):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True).stdout.strip()
+    try:
+        return float(out)
+    except ValueError:
+        return 0.0
+
+
+def transcribe(wav, tmp):
+    """Return [(start_ms, end_ms, text)] for one track."""
+    if not wav.exists() or wav.stat().st_size < 10_000:
+        return []
+    mono = tmp / (wav.stem + "16k.wav")
+    run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(wav),
+         "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(mono)])
+    out_base = tmp / wav.stem
+    run(["whisper-cli", "-m", str(WHISPER_MODEL), "-l", LANG,
+         "--vad", "-vm", str(VAD_MODEL), "-sns",
+         "-t", str(max(4, (os.cpu_count() or 8) - 2)),
+         "-np", "-oj", "-of", str(out_base), "-f", str(mono)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    data = json.loads((out_base.with_suffix(".json")).read_text(errors="replace"))
+    segments = []
+    for seg in data.get("transcription", []):
+        text = seg["text"].strip()
+        if text and not HALLUCINATIONS.search(text):
+            segments.append((seg["offsets"]["from"], seg["offsets"]["to"], text))
+    return segments
+
+
+def norm(text):
+    return re.sub(r"[^a-z0-9 ]", "", unicodedata.normalize("NFKD", text.lower()))
+
+
+def drop_echo(mine, others):
+    """Without headphones the mic also picks up the other side through the speakers.
+    Drop mic segments that repeat, at the same moment, what came through system audio."""
+    kept = []
+    for start, end, text in mine:
+        echo = any(
+            s < end + 2000 and e > start - 2000
+            and difflib.SequenceMatcher(None, norm(text), norm(t)).ratio() > 0.6
+            for s, e, t in others)
+        if not echo:
+            kept.append((start, end, text))
+    return kept
+
+
+def merge(mine, others):
+    """Interleave both tracks by time and group consecutive lines from the same side."""
+    events = sorted([(s, "Eu", t) for s, _, t in mine] + [(s, "Outros", t) for s, _, t in others])
+    blocks = []
+    for start, who, text in events:
+        if blocks and blocks[-1][1] == who:
+            blocks[-1][2].append(text)
+        else:
+            blocks.append((start, who, [text]))
+    lines = []
+    for start, who, texts in blocks:
+        secs = start // 1000
+        stamp = f"{secs // 3600:02d}:{secs % 3600 // 60:02d}:{secs % 60:02d}"
+        lines.append(f"**[{stamp}] {who}:** {' '.join(texts)}")
+    return "\n\n".join(lines)
+
+
+# ---------------------------------------------------------------- summary
+
+SUMMARY_PROMPT = """Abaixo está a transcrição automática de uma reunião (pode ter erros de
+reconhecimento). "Eu" é {owner}; "Outros" são os restantes participantes.
+{hint}
+Responde APENAS com um objeto JSON válido, sem texto à volta, com estas chaves:
+- "titulo": título curto e específico (máx. 8 palavras)
+- "resumo": 3 a 6 frases com o essencial
+- "decisoes": lista de strings com decisões tomadas (vazia se nenhuma)
+- "acoes": lista de objetos {{"quem": "...", "o_que": "...", "prazo": "... ou null"}}
+- "topicos": lista de tópicos discutidos (frases curtas)
+- "participantes": nomes de pessoas que participaram (só os que conseguires inferir)
+- "tags": 2 a 5 tags em minúsculas, sem espaços (ex.: "cliente", "produto", "contratacao")
+Escreve os valores na língua da reunião.
+
+TRANSCRIÇÃO:
+"""
+
+
+def summarize(transcript, title_hint):
+    if not shutil.which("claude"):
+        log("claude CLI não encontrado; sem resumo")
+        return None
+    prompt = SUMMARY_PROMPT.format(
+        owner=OWNER or "o dono destas notas",
+        hint=f'O utilizador indicou o tema: "{title_hint}".\n' if title_hint else "")
+    try:
+        out = subprocess.run(
+            ["claude", "-p", "--model", "sonnet"],
+            input=prompt + transcript,
+            capture_output=True, text=True, timeout=600, cwd=tempfile.gettempdir()).stdout
+        return json.loads(out[out.index("{"): out.rindex("}") + 1])
+    except Exception as exc:  # the summary is optional: never lose a transcript over it
+        log(f"resumo falhou ({exc}); a guardar só a transcrição")
+        return None
+
+
+# ---------------------------------------------------------------- note
+
+def slugify(text):
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:60] or "reuniao"
+
+
+def yaml_list(items):
+    return "[" + ", ".join(json.dumps(i, ensure_ascii=False) for i in items) + "]"
+
+
+def build_note(when, minutes, summary, transcript, title, audio_rel):
+    s = summary or {}
+    title = s.get("titulo") or title or "Reunião"
+    parts = [
+        "---",
+        f"data: {when:%Y-%m-%d %H:%M}",
+        f"duracao_min: {minutes}",
+        f"titulo: {json.dumps(title, ensure_ascii=False)}",
+        f"participantes: {yaml_list(s.get('participantes', []))}",
+        f"tags: {yaml_list(s.get('tags', []))}",
+        f"audio: {audio_rel}",
+        "---", "", f"# {title}", "",
+    ]
+    if summary:
+        parts += ["## Resumo", "", s.get("resumo", ""), ""]
+        if s.get("decisoes"):
+            parts += ["## Decisões", ""] + [f"- {d}" for d in s["decisoes"]] + [""]
+        if s.get("acoes"):
+            parts += ["## Ações", ""]
+            for a in s["acoes"]:
+                prazo = f" (até {a['prazo']})" if a.get("prazo") else ""
+                parts.append(f"- [ ] **{a.get('quem', '?')}**: {a.get('o_que', '')}{prazo}")
+            parts.append("")
+        if s.get("topicos"):
+            parts += ["## Tópicos", ""] + [f"- {t}" for t in s["topicos"]] + [""]
+    parts += ["## Transcrição", "", transcript or "_(sem fala detetada)_", ""]
+    return title, "\n".join(parts)
+
+
+def process(folder, title_hint=None, with_summary=True):
+    folder = Path(folder)
+    mic, system = folder / "mic.wav", folder / "system.wav"
+    when = dt.datetime.strptime(folder.name[:17], "%Y-%m-%d-%H%M%S") if re.match(
+        r"\d{4}-\d{2}-\d{2}-\d{6}", folder.name) else dt.datetime.now()
+    minutes = round(max(duration_seconds(mic), duration_seconds(system)) / 60)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        log("a transcrever o teu microfone…")
+        mine = transcribe(mic, tmp)
+        log("a transcrever os outros participantes…")
+        others = transcribe(system, tmp)
+    transcript = merge(drop_echo(mine, others), others)
+
+    summary = None
+    if with_summary and transcript:
+        log("a resumir com o Claude…")
+        summary = summarize(transcript, title_hint)
+
+    stem = f"{when:%Y-%m-%d-%H%M}-" + slugify((summary or {}).get("titulo") or title_hint or "reuniao")
+    AUDIO.mkdir(parents=True, exist_ok=True)
+    audio_path = AUDIO / f"{stem}.m4a"
+    log("a comprimir o áudio…")
+    inputs = [p for p in (mic, system) if p.exists() and p.stat().st_size > 10_000]
+    cmd = ["ffmpeg", "-loglevel", "error", "-y"]
+    for p in inputs:
+        cmd += ["-i", str(p)]
+    if len(inputs) == 2:
+        cmd += ["-filter_complex", "amix=inputs=2:normalize=0", "-ac", "1"]
+    run(cmd + ["-c:a", "aac", "-b:a", "64k", str(audio_path)])
+
+    title, note = build_note(when, minutes, summary, transcript, title_hint, f"audio/{stem}.m4a")
+    note_path = MEETINGS / f"{stem}.md"
+    note_path.write_text(note)
+    shutil.rmtree(folder)  # raw WAVs are big; the m4a and the note stay
+    # The menu bar app parses these two lines.
+    print(f"\n✓ {title}\n  {note_path}")
+
+
+def main():
+    args = sys.argv[1:]
+    with_summary = "--no-summary" not in args
+    args = [a for a in args if a != "--no-summary"]
+    if args[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return
+    for tool in ("ffmpeg", "ffprobe", "whisper-cli"):
+        if not shutil.which(tool):
+            sys.exit(f"missing '{tool}' (brew install ffmpeg whisper-cpp)")
+    if not WHISPER_MODEL.exists() or not VAD_MODEL.exists():
+        sys.exit(f"missing models in {MODELS} (run ./install.sh)")
+    MEETINGS.mkdir(parents=True, exist_ok=True)
+
+    if args[:1] == ["process"]:
+        if len(args) < 2:
+            sys.exit("usage: ata process <folder> [title]")
+        process(args[1], args[2] if len(args) > 2 else None, with_summary)
+    else:
+        folder = record()
+        process(folder, args[0] if args else None, with_summary)
+
+
+if __name__ == "__main__":
+    main()

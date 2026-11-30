@@ -1,0 +1,121 @@
+# ata
+
+Record your meetings on macOS, transcribe them **locally**, and file them as Markdown notes in a
+second brain you can query with Claude.
+
+*Ata* is Portuguese for "meeting minutes".
+
+- **No bot joins your call.** Ata captures your microphone and the Mac's system audio (Zoom, Meet,
+  Teams, anything) using Core Audio process taps. No virtual audio driver needed.
+- **"Me" vs "others" for free.** The mic and system audio are recorded as separate tracks, so the
+  transcript knows who's speaking on your side vs. the other side.
+- **Private by default.** Transcription runs on-device with
+  [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (large-v3-turbo + Silero VAD).
+  Only the optional summary step sends the transcript to Claude, and you can turn it off.
+- **Plain files.** One Markdown note per meeting, with summary, decisions, action items and the full
+  transcript, plus a compressed audio file. Open the folder with [Claude Code](https://claude.com/claude-code)
+  and ask "what did we decide with X last week?".
+
+> The UI and generated notes are currently in Portuguese, and transcription defaults to Portuguese
+> (`ATA_LANG`). PRs for localization are welcome.
+
+## How it works
+
+```
+Ata.app (menu bar)  ──►  mic.wav + system.wav  ──►  whisper.cpp (local)  ──►  claude -p (summary)  ──►  ~/second-brain/reunioes/*.md
+ or `ata` CLI             Core Audio process tap      echo removal, merge       optional
+```
+
+1. **Record:** the menu bar app (or `ata` in a terminal) records both tracks.
+2. **Transcribe:** each track goes through Whisper with voice activity detection. Common Whisper
+   hallucinations over silence are filtered out. If you're not wearing headphones, the mic picks up
+   the other side through your speakers; those echoed segments are detected and dropped.
+3. **Summarize:** `claude -p` turns the transcript into a title, summary, decisions, action items
+   (as a checklist), topics, participants and tags.
+4. **File:** a Markdown note with YAML frontmatter, plus an `.m4a` (~30 MB/hour). The raw WAVs are
+   deleted.
+
+The menu bar app also notices when another app starts using the microphone (a call starting) and
+offers to record, and nudges you to stop when the call ends.
+
+## Requirements
+
+- macOS 14.2+ on Apple Silicon
+- Xcode Command Line Tools (`xcode-select --install`)
+- [Homebrew](https://brew.sh)
+- [Claude Code](https://claude.com/claude-code), optional and only needed for summaries
+
+## Install
+
+```bash
+git clone https://github.com/andrevnobre/ata.git
+cd ata
+./install.sh
+open ~/Applications/Ata.app
+```
+
+`install.sh` installs `ffmpeg` and `whisper-cpp`, downloads the models (~550 MB) to
+`~/.local/share/ata/models`, builds `Ata.app` into `~/Applications`, links the `ata` CLI into
+`~/.local/bin`, and creates `~/second-brain` with a `CLAUDE.md` that explains the notes to Claude.
+
+On the first recording macOS asks for **Microphone** and **System Audio Recording** permissions.
+
+> Ata.app is signed ad-hoc, so macOS may ask for permissions again after you rebuild it. Set
+> `SIGN_IDENTITY` to a Developer ID when running `macos/scripts/build-app.sh` to avoid that.
+
+## Usage
+
+**Menu bar:** click the waveform icon, choose **Gravar reunião** (⌘R), and later **Parar e processar** (⌘S).
+You get a notification when the note is ready.
+
+**URL scheme** (for Raycast, Shortcuts, Stream Deck…):
+
+```bash
+open ata://toggle           # start or stop
+open ata://record
+open ata://stop
+open ata://process-pending  # retry recordings that weren't processed
+```
+
+**CLI:**
+
+```bash
+ata "Call with Acme"              # record until Ctrl+C, then process
+ata --no-summary                  # transcript only, nothing leaves the Mac
+ata process <recording-folder>    # reprocess a recording
+```
+
+**Ask about your meetings:**
+
+```bash
+cd ~/second-brain && claude
+> what action items are still open from this week's meetings?
+```
+
+## Configuration
+
+| Variable    | Default          | Meaning                                         |
+|-------------|------------------|-------------------------------------------------|
+| `ATA_BRAIN` | `~/second-brain` | Where notes and audio are stored                |
+| `ATA_LANG`  | `pt`             | Spoken language for Whisper (`auto` to detect)  |
+| `ATA_OWNER` | (none)           | Your name, so the summary knows who "Eu" is     |
+
+## A note on consent
+
+Recording people without telling them is illegal in many places (and rude everywhere). Let the other
+participants know you're recording.
+
+## Layout
+
+```
+bin/ata                     processing pipeline + CLI (Python 3, stdlib only)
+macos/Sources/AtaCore       recorder: mic + Core Audio process tap → WAV
+macos/Sources/ata-rec       CLI recorder
+macos/Sources/AtaBar        menu bar app
+macos/scripts/build-app.sh  builds and signs Ata.app
+templates/                  CLAUDE.md for the second brain
+```
+
+## License
+
+MIT
