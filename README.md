@@ -174,6 +174,7 @@ ata --no-summary                  # transcript only, nothing leaves the Mac
 ata process <recording-folder>    # reprocess a recording
 ata refresh reunioes/<note>.md    # summarize a note again and update people/commitments/decisions
 ata name reunioes/<note>.md "Pessoa 2" "Marta"   # name a voice; recognized from now on
+ata apagar reunioes/<note>.md     # delete a meeting and what it left in the second brain (→ .ata/lixo/)
 ata briefing "Marta"              # prepare a 1:1
 ata briefing --time "Checkout"    # where a team stands
 ata anexar "Marta" notas.docx     # keep documents about a person as context for briefings
