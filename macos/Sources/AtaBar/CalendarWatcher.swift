@@ -60,6 +60,7 @@ final class CalendarWatcher {
     /// The meeting happening now (or starting within 10 minutes), if any.
     func current() -> CalendarMeeting? {
         guard authorized else { return nil }
+        store.refreshSourcesIfNecessary()
         let now = Date()
         return meetings(from: now.addingTimeInterval(-4 * 3600), to: now.addingTimeInterval(10 * 60))
             .filter { $0.end > now }
@@ -69,11 +70,13 @@ final class CalendarWatcher {
     /// The next meeting with other people in the coming 12 hours.
     func next() -> CalendarMeeting? {
         guard authorized else { return nil }
+        store.refreshSourcesIfNecessary()
         let now = Date()
         return meetings(from: now, to: now.addingTimeInterval(12 * 3600)).first { $0.start > now }
     }
 
     private func check() {
+        store.refreshSourcesIfNecessary()  // pick up accounts added after launch (e.g. Google in Internet Accounts)
         let now = Date()
         for m in meetings(from: now, to: now.addingTimeInterval(Self.leadTime + 60))
         where m.start > now && m.start.timeIntervalSince(now) <= Self.leadTime && !notified.contains(m.id) {
