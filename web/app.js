@@ -94,6 +94,8 @@ function busy(btn, label) {
 }
 
 let state = { owner: "" };
+window.addEventListener("dragover", (ev) => ev.preventDefault());
+window.addEventListener("drop", (ev) => ev.preventDefault());
 
 // ------------------------------------------------------------------ views
 
@@ -167,6 +169,13 @@ const views = {
           ${mine.length ? `<h2>Os teus, combinados com ${esc(p.nome)}</h2>${commitmentList(mine, { showWho: false })}` : ""}
           <h2>Notas</h2>
           <textarea id="notes" placeholder="O que queres lembrar sobre ${esc(p.nome)}: contexto, objetivos, como gosta de receber feedback…">${esc(p.notas)}</textarea>
+          <h2>Documentos</h2>
+          <div id="docs">${docList(p.anexos)}</div>
+          <label class="dropzone" id="drop">
+            <input type="file" id="files" multiple hidden accept="${DOC_TYPES}">
+            Arrasta para aqui notas antigas de 1:1, avaliações, planos de carreira…<br>
+            <span class="muted small">md, txt, docx, doc, pdf, rtf, odt, html · o texto entra nos briefings</span>
+          </label>
           <h2>Detalhes</h2>
           <div class="list">
             <label class="item"><span class="body">Papel</span><input type="text" id="papel" value="${esc(p.papel)}" placeholder="ex.: Senior Engineer"></label>
@@ -185,6 +194,32 @@ const views = {
         });
         toast("Guardado");
       } catch (e) { toast(e.message, true); }
+    };
+    const refreshDocs = async () => { $("#docs").innerHTML = docList((await api("person/" + slug)).anexos); };
+    const upload = async (files) => {
+      const drop = $("#drop");
+      for (const f of files) {
+        drop.classList.add("busy");
+        try {
+          const r = await uploadDoc(slug, f);
+          toast(r.chars ? `${r.name} adicionado` : `${r.name} adicionado, mas não consegui ler o texto`, !r.chars);
+        } catch (e) { toast(`${f.name}: ${e.message}`, true); }
+        drop.classList.remove("busy");
+      }
+      refreshDocs();
+    };
+    $("#files").onchange = (ev) => upload([...ev.target.files]);
+    const drop = $("#drop");
+    drop.ondragover = (ev) => { ev.preventDefault(); drop.classList.add("over"); };
+    drop.ondragleave = () => drop.classList.remove("over");
+    drop.ondrop = (ev) => { ev.preventDefault(); drop.classList.remove("over"); upload([...ev.dataTransfer.files]); };
+    $("#docs").onclick = async (ev) => {
+      const b = ev.target.closest("button[data-doc]");
+      if (!b) return;
+      const name = b.dataset.doc, action = b.dataset.action;
+      if (action === "apagar" && !confirm(`Remover “${name}”?`)) return;
+      try { await api(`anexos/${slug}/${action}`, { name }); if (action === "apagar") refreshDocs(); }
+      catch (e) { toast(e.message, true); }
     };
     $("#brief").onclick = async (ev) => {
       const done = busy(ev.currentTarget, "A preparar… (~30 s)");
@@ -476,6 +511,32 @@ function sourceChip(source) {
     desconhecido: `<span class="chip">por identificar</span>`,
     "sem-voz": `<span class="chip" title="Reunião anterior às impressões de voz: o nome fica só nesta reunião">por identificar · sem voz</span>`,
   }[source] || "";
+}
+
+const DOC_TYPES = ".md,.markdown,.txt,.csv,.json,.yaml,.yml,.doc,.docx,.rtf,.odt,.html,.htm,.webarchive,.pdf";
+
+function fmtSize(n) {
+  return n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+}
+
+function docList(docs) {
+  if (!docs || !docs.length) return "";
+  return `<div class="list">${docs.map((d) => `
+    <div class="item">
+      <div class="body"><button class="btn link doc-name" data-doc="${esc(d.name)}" data-action="abrir" title="Abrir">${esc(d.name)}</button>
+        <div class="meta">${fmtSize(d.size)} · ${fmtDate(d.date)}${d.chars ? "" : ` · <span class="chip warn">sem texto legível</span>`}</div></div>
+      <button class="btn link" data-doc="${esc(d.name)}" data-action="apagar" title="Remover">✕</button>
+    </div>`).join("")}</div>`;
+}
+
+async function uploadDoc(slug, file) {
+  const res = await fetch("/api/upload/" + encodeURIComponent(slug), {
+    method: "POST", body: file,
+    headers: { "X-Ata": "1", "X-Filename": encodeURIComponent(file.name), "Content-Type": "application/octet-stream" },
+  });
+  const data = await res.json().catch(() => ({ error: "resposta inválida" }));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
 }
 
 function briefingCard(b) {

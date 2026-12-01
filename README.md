@@ -57,6 +57,7 @@ Plain Markdown, so it works with Obsidian, VS Code, git, or just Claude Code:
 ├── CLAUDE.md            how Claude should read and answer from this folder
 ├── reunioes/            one note per meeting (+ audio/ with the .m4a files)
 ├── pessoas/<nome>.md    one page per person: your own notes + a timeline of every meeting with them
+├── pessoas/anexos/<nome>/   documents about a person (old 1:1 notes, reviews…) + their extracted text
 ├── compromissos.md      who committed to what and by when; tick [x] when done
 └── decisoes.md          decisions, newest first
 ```
@@ -66,6 +67,12 @@ person's page. Add other spellings of a name to `aliases` so future meetings lan
 `ata refresh <note>` summarizes a meeting again (say, after you named a "Pessoa 2" in the
 transcript) and replaces that meeting's entries instead of duplicating them; commitments you
 already ticked stay ticked.
+
+**Bringing your history in:** drop documents on a person's page in the window (or
+`ata anexar "Marta" notas-1on1.docx avaliacao-2025.pdf`): old 1:1 notes, performance reviews,
+career plans. md, txt, doc/docx, pdf, rtf, odt and html are read locally with what macOS ships
+(`textutil`, PDFKit); the text goes into that person's briefings (the newest documents first, up to
+~60k characters) and is searchable by "Perguntar". From Google Docs, use File → Download → .docx or .md.
 
 **Long meetings:** a one-hour meeting is processed in about 5–6 minutes on an M-series Mac (including speaker separation)
 (~1 GB of temporary WAV, a ~25 MB `.m4a` kept). If you switch microphones or headphones mid-call, the
@@ -153,6 +160,7 @@ ata process <recording-folder>    # reprocess a recording
 ata refresh reunioes/<note>.md    # summarize a note again and update people/commitments/decisions
 ata name reunioes/<note>.md "Pessoa 2" "Marta"   # name a voice; recognized from now on
 ata briefing "Marta"              # prepare a 1:1
+ata anexar "Marta" notas.docx     # keep documents about a person as context for briefings
 ata serve                         # open the window in your browser
 ```
 

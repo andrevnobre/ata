@@ -6,6 +6,8 @@
   ata refresh <note.md>...         summarize a note again and update people/commitments/decisions
   ata name <note.md> <label> <name>   name a voice ("Pessoa 2" → "Marta"); ata learns it for next time
   ata briefing "Nome"              prepare a 1:1: open commitments, topics to pick up, questions
+  ata anexar "Nome" <file>...      keep documents about a person (md, txt, doc/docx, pdf, rtf, odt,
+                                   html) as context for their briefings: old 1:1 notes, reviews…
   ata serve [--port N]             open the second brain in the browser (team, people, commitments…)
   ata --no-summary ...             don't send the transcript to Claude for a summary
 
@@ -522,8 +524,11 @@ def build_note(when, minutes, summary, transcript, title, audio_rel):
 #   pessoas/<nome>.md   one page per person: free notes (never touched) + a timeline
 #   compromissos.md     who committed to what, as a checklist
 #   decisoes.md         decisions, newest meeting first
+#   pessoas/anexos/<nome>/   documents about a person (the originals, plus a
+#                            "<file>.txt" with the text of the ones that aren't text)
 
 PEOPLE = BRAIN / "pessoas"
+ATTACHMENTS = PEOPLE / "anexos"
 COMMITMENTS = BRAIN / "compromissos.md"
 DECISIONS = BRAIN / "decisoes.md"
 TIMELINE = "## Linha do tempo"
@@ -801,6 +806,120 @@ NOTAS:
 """
 
 
+# ---------------------------------------------------------------- documents about a person
+#
+# Old 1:1 notes, performance reviews, career plans… dropped on a person so their
+# briefings (and questions) start with what was known before ata. The text of
+# Word/PDF/RTF files is extracted locally with what macOS ships (textutil, PDFKit)
+# and kept next to the original, so Claude's Grep finds it too.
+
+PLAIN_EXT = {".md", ".markdown", ".txt", ".text", ".csv", ".json", ".yaml", ".yml"}
+TEXTUTIL_EXT = {".doc", ".docx", ".rtf", ".rtfd", ".odt", ".html", ".htm", ".webarchive", ".wordml"}
+ATTACHMENT_EXT = PLAIN_EXT | TEXTUTIL_EXT | {".pdf"}
+PDF_TEXT_JS = ('function run(a){ObjC.import("PDFKit");'
+               'var d=$.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(a[0]));'
+               'return d.isNil()?"":ObjC.unwrap(d.string)}')
+DOC_CHARS, DOCS_CHARS = 15_000, 60_000  # per document / all of a person's, in a briefing
+
+
+def attachment_dir(person):
+    return ATTACHMENTS / person["path"].stem
+
+
+def is_sidecar(path):
+    """'review.docx.txt' is the extracted text of 'review.docx'."""
+    return path.suffix == ".txt" and path.with_suffix("").suffix != "" and path.with_suffix("").exists()
+
+
+def sidecar(path):
+    return path.with_name(path.name + ".txt")
+
+
+def extract_text(path):
+    """Text of a document, or "" when it can't be read."""
+    ext = path.suffix.lower()
+    try:
+        if ext in PLAIN_EXT:
+            return path.read_text(errors="replace")
+        if ext in TEXTUTIL_EXT:
+            out = subprocess.run(["textutil", "-convert", "txt", "-stdout", str(path)],
+                                 capture_output=True, text=True, timeout=120)
+        elif ext == ".pdf":
+            out = subprocess.run(["osascript", "-l", "JavaScript", "-e", PDF_TEXT_JS, str(path)],
+                                 capture_output=True, text=True, timeout=120)
+        else:
+            return ""
+        return out.stdout.strip() if out.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def attachments(person):
+    """[{"name", "path", "size", "mtime", "chars"}], newest first."""
+    folder = attachment_dir(person)
+    if not folder.is_dir():
+        return []
+    found = []
+    for f in folder.iterdir():
+        if not f.is_file() or f.name.startswith(".") or is_sidecar(f):
+            continue
+        text_file = f if f.suffix.lower() in PLAIN_EXT else sidecar(f)
+        found.append({"name": f.name, "path": f, "size": f.stat().st_size, "mtime": f.stat().st_mtime,
+                      "chars": text_file.stat().st_size if text_file.exists() else 0})
+    return sorted(found, key=lambda a: a["mtime"], reverse=True)
+
+
+def safe_filename(name):
+    name = Path(str(name).replace("\\", "/")).name.strip().lstrip(".")
+    name = re.sub(r'[\x00-\x1f:"<>|?*]', "", name)
+    if not name:
+        raise ValueError("nome de ficheiro inválido")
+    if Path(name).suffix.lower() not in ATTACHMENT_EXT:
+        raise ValueError(f"tipo de ficheiro não suportado: {name} "
+                         f"(aceito {', '.join(sorted(e[1:] for e in ATTACHMENT_EXT))})")
+    return name
+
+
+def attach(person, name, data):
+    """Keep a document about a person. Returns (saved path, characters of text read)."""
+    name = safe_filename(name)
+    folder = attachment_dir(person)
+    folder.mkdir(parents=True, exist_ok=True)
+    target, n = folder / name, 2
+    while target.exists():  # never overwrite: "notas (2).docx"
+        target = folder / f"{Path(name).stem} ({n}){Path(name).suffix}"
+        n += 1
+    target.write_bytes(data)
+    text = extract_text(target)
+    if target.suffix.lower() not in PLAIN_EXT and text:
+        sidecar(target).write_text(text + "\n")
+    return target, len(text)
+
+
+def remove_attachment(person, name):
+    target = attachment_dir(person) / Path(name).name
+    if not target.is_file() or is_sidecar(target):
+        raise KeyError("documento não encontrado")
+    sidecar(target).unlink(missing_ok=True)
+    target.unlink()
+
+
+def attachments_context(person):
+    parts, total = [], 0
+    for a in attachments(person):
+        f = a["path"]
+        text_file = f if f.suffix.lower() in PLAIN_EXT else sidecar(f)
+        if not text_file.exists() or total >= DOCS_CHARS:
+            continue
+        text = text_file.read_text(errors="replace").strip()
+        room = min(DOC_CHARS, DOCS_CHARS - total)
+        if len(text) > room:
+            text = text[:room] + "\n[…documento cortado…]"
+        total += len(text)
+        parts.append(f"### {a['name']} (adicionado em {dt.date.fromtimestamp(a['mtime']):%Y-%m-%d})\n{text}")
+    return parts
+
+
 def person_context(person, max_meetings=4):
     """The text a briefing is built from: the person page, the open commitments that
     involve them (theirs, and the owner's from meetings with them or naming them) and
@@ -822,9 +941,12 @@ def person_context(person, max_meetings=4):
         note = MEETINGS / f"{stem}.md"
         if note.exists():
             meetings.append(f"### Reunião {stem}\n" + note.read_text().partition("## Transcrição")[0])
+    docs = attachments_context(person)
     return "\n\n".join([f"## Página de {person['nome']}\n{page}",
                           "## Compromissos em aberto\n" + ("\n".join(commitments) or "(nenhum)"),
-                          "## Últimas reuniões\n" + ("\n\n".join(meetings) or "(nenhuma)")])
+                          "## Últimas reuniões\n" + ("\n\n".join(meetings) or "(nenhuma)")]
+                         + ([f"## Documentos sobre {person['nome']} (notas antigas, avaliações…)\n"
+                             + "\n\n".join(docs)] if docs else []))
 
 
 def briefing(name):
@@ -960,6 +1082,20 @@ def main():
         if len(args) != 2:
             sys.exit('usage: ata briefing "Nome"')
         print(briefing(args[1]))
+        return
+    if args[:1] == ["anexar"]:
+        if len(args) < 3:
+            sys.exit('usage: ata anexar "Nome" <ficheiro>...')
+        person = find_person(args[1], people())
+        if person is None:
+            sys.exit(f"não conheço ninguém chamado {args[1]} (ver pessoas/)")
+        for f in args[2:]:
+            try:
+                saved, chars = attach(person, Path(f).name, Path(f).expanduser().read_bytes())
+            except (OSError, ValueError) as e:
+                print(f"✗ {f}: {e}", file=sys.stderr)
+                continue
+            print(f"✓ {saved.relative_to(BRAIN)}" + ("" if chars else "  (sem texto legível)"))
         return
     if args[:1] == ["serve"]:
         sys.path.insert(0, str(Path(__file__).resolve().parent))

@@ -17,6 +17,9 @@ para fazer perguntas sobre o conteúdo.
   (outras grafias do nome), `email` (liga aos convites do calendário), `ultima_reuniao`. A secção "Notas" é escrita à mão e o `ata` nunca
   lhe mexe; a "Linha do tempo" tem uma entrada por reunião (a mais recente primeiro) com o que
   vale a pena lembrar sobre a pessoa.
+- `pessoas/anexos/<nome>/`: documentos sobre a pessoa (notas antigas de 1:1, avaliações, planos
+  de carreira), muitas vezes de antes do `ata`. Dos .docx/.pdf/.rtf há um `<ficheiro>.txt` ao
+  lado com o texto: lê esse. Adicionam-se na janela ou com `ata anexar "Nome" <ficheiro>`.
 - `compromissos.md`: checklist de quem se comprometeu com o quê, com prazo e ligação à reunião.
   É aqui que se marca `[x]` quando algo fica feito (a fonte de verdade, não as notas).
 - `decisoes.md`: decisões por reunião, a mais recente primeiro.
@@ -32,7 +35,7 @@ decisões dessa reunião sem duplicar (útil depois de corrigir nomes na transcr
 
 - Cita sempre a nota de origem (caminho + data) e, quando relevante, o timestamp da transcrição.
 - Para "o que ficou por fazer", usa `compromissos.md` (`- [ ]`).
-- Para perguntas sobre uma pessoa, começa por `pessoas/<nome>.md` e segue as ligações para as reuniões.
+- Para perguntas sobre uma pessoa, começa por `pessoas/<nome>.md` e segue as ligações para as reuniões; vê também `pessoas/anexos/<nome>/`.
 - Para preparar uma 1:1 com alguém (ou corre `ata briefing "Nome"`): notas e linha do tempo da pessoa, compromissos abertos dela e
   do dono das notas para com ela, e temas que ficaram pendentes da última conversa.
 - Se o utilizador corrigir algo:

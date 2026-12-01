@@ -195,3 +195,12 @@ input[type=checkbox] { width: 16px; height: 16px; margin-top: 2px; accent-color:
 .tabs button { border: 1px solid var(--line); background: none; border-radius: 999px; padding: 3px 12px; cursor: pointer; color: var(--muted); }
 .tabs button.on { background: var(--text); color: var(--bg); border-color: var(--text); }
 .hit mark { background: var(--warn-soft); color: inherit; }
+.dropzone {
+  display: block; margin-top: 8px; padding: 16px; text-align: center; cursor: pointer;
+  border: 1px dashed var(--line); border-radius: var(--radius); color: var(--text);
+  transition: border-color .12s, background .12s;
+}
+.dropzone:hover, .dropzone.over { border-color: var(--accent); background: var(--accent-soft); }
+.dropzone.busy { opacity: .6; cursor: progress; }
+.btn.link.doc-name { color: var(--text); font-weight: 560; padding: 0; text-align: left; word-break: break-all; }
+.btn.link.doc-name:hover { color: var(--accent); }

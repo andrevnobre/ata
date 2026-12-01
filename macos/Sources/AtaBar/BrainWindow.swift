@@ -161,6 +161,16 @@ final class BrainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUID
         completionHandler()
     }
 
+    /// window.confirm() (removing a document).
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancelar")
+        completionHandler(alert.runModal() == .alertFirstButtonReturn)
+    }
+
     /// The server died (e.g. the Mac slept for long): restart it and reload.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
 

@@ -28,6 +28,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 ata = None  # the bin/ata module, injected by serve()
 WEB = Path(__file__).resolve().parent.parent / "web"
 LOCK = threading.Lock()  # one writer at a time: the files are small and edits are rare
+MAX_UPLOAD = 50_000_000  # bytes, for a document dropped on a person
 
 
 # ---------------------------------------------------------------- parsing
@@ -240,6 +241,8 @@ def add_person(name):
 def ask(question):
     if not shutil.which("claude"):
         raise RuntimeError("precisa do Claude Code (claude) instalado")
+    question += ("\n\n(Documentos sobre cada pessoa — notas antigas, avaliações — estão em "
+                 "pessoas/anexos/<pessoa>/; dos .docx/.pdf lê o .txt ao lado.)")
     if ata.ATLASSIAN:
         question += ("\n\n(Podes ler o Jira e o Confluence da empresa se ajudar a responder; "
                      "cita as ligações dos tickets e páginas que usares.)")
@@ -376,6 +379,8 @@ class Handler(BaseHTTPRequestHandler):
             # the owner's promises made in meetings with this person
             stems = {e["stem"] for e in data["timeline"]}
             data["meus"] = [c for c in all_c if ata.is_owner(c["who"]) and c["stem"] in stems]
+            data["anexos"] = [{"name": a["name"], "size": a["size"], "chars": a["chars"],
+                               "date": dt.date.fromtimestamp(a["mtime"]).isoformat()} for a in ata.attachments(p)]
             b = ata.BRIEFINGS / f"{p['path'].stem}.md"
             if b.exists():
                 raw = b.read_text()
@@ -431,6 +436,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(403, "pedido recusado")
         route = urlparse(self.path).path[5:] if self.path.startswith("/api/") else ""
         try:
+            if route.startswith("upload/"):  # raw file bytes, not JSON
+                return self._send(200, self.upload(route[7:]))
             body = self._body()
             return self._send(200, self.post_api(route, body) or {"ok": True})
         except KeyError as e:
@@ -440,7 +447,36 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self._error(500, f"{type(e).__name__}: {e}")
 
+    def upload(self, slug):
+        p = find_slug(unquote(slug))
+        if p is None:
+            raise KeyError("pessoa não encontrada")
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_UPLOAD:
+            raise ValueError(f"ficheiro demasiado grande (máximo {MAX_UPLOAD // 1_000_000} MB)")
+        name = unquote(self.headers.get("X-Filename") or "")
+        data = self.rfile.read(n)
+        with LOCK:
+            saved, chars = ata.attach(p, name, data)
+        return {"name": saved.name, "chars": chars}
+
     def post_api(self, route, body):
+        if route.startswith("anexos/"):  # anexos/<slug>/abrir|apagar {"name"}
+            slug, _, action = route[7:].partition("/")
+            p = find_slug(slug)
+            if p is None:
+                raise KeyError("pessoa não encontrada")
+            target = ata.attachment_dir(p) / Path(body.get("name", "")).name
+            if not target.is_file():
+                raise KeyError("documento não encontrado")
+            if action == "abrir":  # in its own app (Word, Preview…), on this Mac
+                subprocess.run(["open", str(target)], check=False)
+                return {"ok": True}
+            if action == "apagar":
+                with LOCK:
+                    ata.remove_attachment(p, target.name)
+                return {"ok": True}
+            raise KeyError("rota desconhecida")
         if route == "commitments/toggle":
             return {"id": toggle_commitment(body.get("id", ""))}
         if route == "commitments/add":
