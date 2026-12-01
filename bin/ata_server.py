@@ -306,6 +306,23 @@ def save_team(slug, data):
         t["path"].write_text(text)
 
 
+def set_membership(person_slug, team_slug, member):
+    """Put a person in a team, or take them out (whatever name the team lists them by)."""
+    p = find_slug(person_slug)
+    t = next((t for t in ata.teams() if t["slug"] == team_slug), None)
+    if p is None or t is None:
+        raise KeyError("pessoa ou time não encontrado")
+    keys = ata.person_keys(p)
+    known = ata.people()
+    def is_them(name):
+        q = ata.find_person(name, known)
+        return (ata.person_keys(q) & keys) if q else ata.slugify(name) in keys
+    membros = [n for n in t["membros"] if not is_them(n)]
+    if member:
+        membros.append(p["nome"])
+    save_team(team_slug, {"membros": membros})
+
+
 def delete_team(slug):
     t = next((t for t in ata.teams() if t["slug"] == slug), None)
     if t is None:
@@ -739,6 +756,9 @@ class Handler(BaseHTTPRequestHandler):
                                          body.get("details", ""))}
         if route.startswith("person/"):
             return save_person(route[7:], body)
+        if route == "teams/membership":
+            set_membership(body.get("pessoa", ""), body.get("time", ""), bool(body.get("membro")))
+            return {"ok": True}
         if route == "teams/add":
             return {"slug": add_team(body.get("nome", ""))}
         if route.startswith("team/") and route.endswith("/apagar"):

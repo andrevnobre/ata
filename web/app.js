@@ -179,7 +179,7 @@ const views = {
   },
 
   async times() {
-    const ts = await api("teams");
+    const [ts, people] = await Promise.all([api("teams"), api("people")]);
     app.innerHTML = `<div class="page">
       <div class="header"><div class="titles"><h1>Times</h1>
         <div class="muted">Quem trabalha com quem. As reuniões entram no time quando o título o nomeia ou quando os membros são a maioria.</div></div>
@@ -193,7 +193,22 @@ const views = {
             .map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>
         </a>`).join("")}</div>`
         : `<div class="empty">Ainda não há times. Cria um com “+ Time” e indica quem faz parte.</div>`}
+      ${ts.length && people.length ? `<h2>Quem está em que time</h2>
+        <p class="muted small">Marca para pôr alguém num time; uma pessoa pode estar em vários.</p>
+        <div class="matrix-wrap"><table class="matrix" id="matrix">
+          <thead><tr><th></th>${ts.map((t) => `<th><a href="#/time/${encodeURIComponent(t.slug)}">${esc(t.nome)}</a></th>`).join("")}</tr></thead>
+          <tbody>${people.map((p) => `<tr><th><a href="#/pessoa/${encodeURIComponent(p.slug)}">${esc(p.nome)}</a></th>${ts.map((t) =>
+            `<td><input type="checkbox" data-p="${esc(p.slug)}" data-t="${esc(t.slug)}" ${t.membros.some((m) => m.slug === p.slug) ? "checked" : ""}
+              aria-label="${esc(p.nome)} em ${esc(t.nome)}"></td>`).join("")}</tr>`).join("")}</tbody>
+        </table></div>` : ""}
     </div>`;
+    if ($("#matrix")) $("#matrix").onchange = async (e) => {
+      const box = e.target;
+      box.disabled = true;
+      try { await api("teams/membership", { pessoa: box.dataset.p, time: box.dataset.t, membro: box.checked }); }
+      catch (err) { box.checked = !box.checked; toast(err.message, true); }
+      box.disabled = false;
+    };
     $("#add-team").onclick = async () => {
       const nome = prompt("Nome do time:");
       if (!nome) return;
@@ -327,6 +342,14 @@ const views = {
             Arrasta para aqui notas antigas de 1:1, avaliações, planos de carreira…<br>
             <span class="muted small">md, txt, docx, doc, pdf, rtf, odt, html · o texto entra nos briefings</span>
           </label>
+          <h2>Times</h2>
+          <div class="row" id="person-teams">${(p.times || []).map((t) => `<span class="chip member">
+            <a href="#/time/${encodeURIComponent(t.slug)}">${esc(t.nome)}</a>
+            <button class="btn link" data-leave="${esc(t.slug)}" title="Tirar do time">✕</button></span>`).join("")
+            || `<span class="muted small">Ainda em nenhum time.</span>`}</div>
+          <div class="row" style="margin-top:8px">
+            <select id="join-team"><option value="">Adicionar a um time…</option></select>
+          </div>
           <h2>Detalhes</h2>
           <div class="list">
             <label class="item"><span class="body">Papel</span><input type="text" id="papel" value="${esc(p.papel)}" placeholder="ex.: Senior Engineer"></label>
@@ -345,6 +368,28 @@ const views = {
         });
         toast("Guardado");
       } catch (e) { toast(e.message, true); }
+    };
+    api("teams").then((ts) => {
+      const mineT = new Set((p.times || []).map((t) => t.slug));
+      $("#join-team").innerHTML = `<option value="">Adicionar a um time…</option>` +
+        ts.filter((t) => !mineT.has(t.slug)).map((t) => `<option value="${esc(t.slug)}">${esc(t.nome)}</option>`).join("") +
+        `<option value="+">+ Novo time…</option>`;
+    });
+    const membership = async (time, membro) => {
+      try { await api("teams/membership", { pessoa: slug, time, membro }); route(); } catch (e) { toast(e.message, true); }
+    };
+    $("#join-team").onchange = async (e) => {
+      let time = e.target.value;
+      if (time === "+") {
+        const nome = prompt("Nome do time:");
+        if (!nome) { e.target.value = ""; return; }
+        try { time = (await api("teams/add", { nome })).slug; } catch (err) { toast(err.message, true); return; }
+      }
+      if (time) membership(time, true);
+    };
+    $("#person-teams").onclick = (e) => {
+      const b = e.target.closest("[data-leave]");
+      if (b) membership(b.dataset.leave, false);
     };
     const refreshDocs = async () => { $("#docs").innerHTML = docList((await api("person/" + slug)).anexos); };
     const upload = async (files) => {

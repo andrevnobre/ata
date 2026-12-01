@@ -39,7 +39,8 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+html { height: 100%; }
+body { margin: 0; min-height: 100%; }
 body {
   display: flex;
   background: var(--bg);
@@ -241,3 +242,12 @@ input[type=time] { border: 1px solid var(--line); background: var(--panel); bord
 .chip.member { display: inline-flex; align-items: center; gap: 2px; padding-right: 2px; color: var(--text); }
 .chip.member a { text-decoration: none; }
 .chip.member .btn.link { padding: 0 4px; font-size: 11px; }
+.matrix-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.matrix { border-collapse: collapse; width: 100%; font-size: 13px; }
+.matrix th, .matrix td { padding: 7px 12px; border-bottom: 1px solid var(--line); text-align: center; white-space: nowrap; }
+.matrix tbody tr:last-child th, .matrix tbody tr:last-child td { border-bottom: none; }
+.matrix tbody th { text-align: left; font-weight: 500; }
+.matrix thead th { font-weight: 600; }
+.matrix a { text-decoration: none; }
+.matrix a:hover { color: var(--accent); }
+.matrix tbody tr:hover { background: var(--chip); }
