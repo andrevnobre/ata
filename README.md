@@ -187,8 +187,9 @@ or as environment variables for the CLI.
 | `ATA_VOICE_THRESHOLD` | `0.6` | How close a voice must be to a known one to get its name |
 | `ATA_CLAUDE_CONFIG_DIR` | (none) | Claude Code profile to use, e.g. `~/.claude-work` for a company account |
 | `ATA_ATLASSIAN` | `0` | `1` lets briefings and questions read Jira/Confluence |
+| `ATA_SLACK` | `0` | `1` lets briefings and questions read Slack (claude.ai Slack connector) |
 
-## Jira, Confluence and a company Claude account
+## Jira, Confluence, Slack and a company Claude account
 
 Briefings and *Perguntar* can read Jira and Confluence (Cloud) through
 [Atlassian's MCP server](https://developer.atlassian.com/cloud/rovo-mcp/guides/getting-started/):
@@ -208,6 +209,11 @@ CLAUDE_CONFIG_DIR=~/.claude-work claude mcp add --scope user --transport http at
 # 3. tell ata
 printf 'ATA_CLAUDE_CONFIG_DIR=~/.claude-work\nATA_ATLASSIAN=1\n' >> ~/.config/ata/env
 ```
+
+Slack works the same way, through the Slack connector of that Claude account (claude.ai →
+Settings → Connectors): add `ATA_SLACK=1` to `~/.config/ata/env`. Briefings then get a "No Slack"
+section (requests, blockers, unanswered questions from the last two weeks) and *Perguntar* can
+search channels and DMs. Read tools only: ata never lets Claude send, schedule, draft or react.
 
 Fill in each person's email in the window (or `email:` in their page) so their Jira account is
 found.

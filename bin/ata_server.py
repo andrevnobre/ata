@@ -246,6 +246,9 @@ def ask(question):
     if ata.ATLASSIAN:
         question += ("\n\n(Podes ler o Jira e o Confluence da empresa se ajudar a responder; "
                      "cita as ligações dos tickets e páginas que usares.)")
+    if ata.SLACK:
+        question += ("\n\n(Podes ler o Slack da empresa — canais e mensagens diretas — se ajudar a "
+                     "responder; nunca envies, agendes ou reajas a mensagens.)")
     out = subprocess.run(ata.claude_cmd("Read", "Grep", "Glob"), env=ata.claude_env(),
                          input=question, capture_output=True, text=True, timeout=900, cwd=str(ata.BRAIN))
     if out.returncode != 0 or not out.stdout.strip():

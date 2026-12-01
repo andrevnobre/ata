@@ -23,6 +23,7 @@ the menu bar app doesn't see your shell's environment, so prefer the file):
   ATA_DIARIZE_THRESHOLD  speaker clustering threshold (default 0.5; lower = more speakers)
   ATA_VOICE_THRESHOLD    how similar a voice must be to a known one to be named (default 0.6)
   ATA_ATLASSIAN          1 = briefings and questions can read Jira/Confluence (Atlassian MCP)
+  ATA_SLACK              1 = briefings and questions can read Slack (the claude.ai Slack connector)
   ATA_CLAUDE_CONFIG_DIR  Claude Code profile to use (e.g. ~/.claude-work for a company account)
 """
 
@@ -758,6 +759,30 @@ Se as ferramentas falharem ou não encontrarem a pessoa, diz isso numa linha e s
 """
 
 
+# ---------------------------------------------------------------- Slack
+#
+# With ATA_SLACK=1, the same for Slack through the claude.ai Slack connector of the
+# Claude account ata uses. Read tools only: never send, schedule, draft, react or
+# touch canvases.
+
+SLACK = os.environ.get("ATA_SLACK", "0") == "1"
+SLACK_READ_TOOLS = [
+    "slack_search_public", "slack_search_public_and_private", "slack_search_users",
+    "slack_search_channels", "slack_read_channel", "slack_read_thread", "slack_read_user_profile",
+    "slack_read_canvas", "slack_read_file", "slack_get_reactions", "slack_list_channel_members",
+]
+SLACK_SERVERS = ["claude_ai_Slack", "slack"] + (
+    [os.environ["ATA_SLACK_SERVER"]] if os.environ.get("ATA_SLACK_SERVER") else [])
+
+SLACK_BRIEFING = """
+Tens acesso de leitura ao Slack da empresa. Antes de escreveres, procura as mensagens de {name}{email}
+dos últimos 14 dias (canais e mensagens diretas comigo): pedidos, dúvidas, queixas, bloqueios,
+coisas que ficaram sem resposta. Acrescenta uma secção "## No Slack" com o que for relevante
+para a 1:1 (com a data de cada ponto; nada de conversa social). Se as ferramentas falharem ou
+não encontrarem a pessoa, diz isso numa linha e segue.
+"""
+
+
 # Which Claude account ata uses: ATA_CLAUDE_CONFIG_DIR points `claude` at another
 # profile (e.g. ~/.claude-work logged in with the company account), so work meetings
 # and Jira/Confluence go through the company's Claude, not a personal one.
@@ -772,11 +797,14 @@ def claude_env():
 
 
 def claude_cmd(*tools):
-    """`claude -p` with the given tools allowed, plus Atlassian's read tools when enabled."""
+    """`claude -p` with the given tools allowed, plus the Atlassian/Slack read tools when enabled."""
     allowed = list(tools)
     if ATLASSIAN:
-        # In `claude -p`, MCP tools are loaded on demand through ToolSearch.
-        allowed += ["ToolSearch"] + [f"mcp__{server}__{tool}" for server in ATLASSIAN_SERVERS for tool in ATLASSIAN_READ_TOOLS]
+        allowed += [f"mcp__{server}__{tool}" for server in ATLASSIAN_SERVERS for tool in ATLASSIAN_READ_TOOLS]
+    if SLACK:
+        allowed += [f"mcp__{server}__{tool}" for server in SLACK_SERVERS for tool in SLACK_READ_TOOLS]
+    if ATLASSIAN or SLACK:
+        allowed.append("ToolSearch")  # in `claude -p`, MCP tools are loaded on demand through it
     return ["claude", "-p", "--model", "sonnet"] + (["--allowedTools", *allowed] if allowed else [])
 
 
@@ -961,6 +989,9 @@ def briefing(name):
     if ATLASSIAN:
         email = f" (email {person['email']})" if person.get("email") else ""
         prompt = ATLASSIAN_BRIEFING.format(name=person["nome"], email=email) + "\n" + prompt
+    if SLACK:
+        email = f" (email {person['email']})" if person.get("email") else ""
+        prompt = SLACK_BRIEFING.format(name=person["nome"], email=email) + "\n" + prompt
     out = subprocess.run(claude_cmd(), input=prompt + person_context(person), env=claude_env(),
                          capture_output=True, text=True, timeout=900, cwd=tempfile.gettempdir())
     text = out.stdout.strip()
