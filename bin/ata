@@ -234,6 +234,22 @@ def label_speakers(words, turns):
                 and words[i + 1][0] - words[i][1] < 2000):
             speakers[i] = speakers[i + 1]
 
+    # Short interjections ("ainda", "até") can fall between diarization turns: give
+    # them to the closest labeled word nearby rather than leaving them as "Outros".
+    for i in range(len(words)):
+        if speakers[i] is not None:
+            continue
+        best = None
+        for j in (i - 1, i + 1):
+            while 0 <= j < len(words) and speakers[j] is None:
+                j += -1 if j < i else 1
+            if 0 <= j < len(words):
+                gap = words[i][0] - words[j][1] if j < i else words[j][0] - words[i][1]
+                if gap <= 5000 and (best is None or gap < best[0]):
+                    best = (gap, speakers[j])
+        if best:
+            speakers[i] = best[1]
+
     names = {}
     labeled = []
     for (start, end, text), spk in zip(words, speakers):
