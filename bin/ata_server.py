@@ -1,0 +1,481 @@
+"""Local web UI for the second brain: `ata serve`.
+
+A small JSON API over the Markdown files in the second brain, plus the static
+page in web/. Standard library only, bound to 127.0.0.1. The Markdown files stay
+the source of truth: every write goes straight back to them.
+
+Hardening for a server on localhost:
+  - only requests whose Host is 127.0.0.1/localhost are answered (DNS rebinding);
+  - every request that changes something needs the "X-Ata: 1" header, which a
+    web page on another origin can't send without a CORS preflight we never allow.
+"""
+
+import datetime as dt
+import hashlib
+import json
+import mimetypes
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
+
+ata = None  # the bin/ata module, injected by serve()
+WEB = Path(__file__).resolve().parent.parent / "web"
+LOCK = threading.Lock()  # one writer at a time: the files are small and edits are rare
+
+
+# ---------------------------------------------------------------- parsing
+
+def sections(text):
+    """{"Resumo": "...", ...} for the "## " sections of a note."""
+    out = {}
+    for block in re.split(r"(?m)^## ", text.partition("\n# ")[2])[1:]:
+        head, _, body = block.partition("\n")
+        out[head.strip()] = body.strip()
+    return out
+
+
+TRANSCRIPT_LINE = re.compile(r"^\*\*\[(\d+):(\d+):(\d+)\] ([^:*]+):\*\* ?(.*)$")
+
+
+def transcript(text):
+    lines = []
+    for line in text.partition("## Transcrição")[2].splitlines():
+        m = TRANSCRIPT_LINE.match(line)
+        if m:
+            h, mi, se, who, said = m.groups()
+            lines.append({"t": int(h) * 3600 + int(mi) * 60 + int(se), "who": who.strip(), "text": said})
+    return lines
+
+
+def meeting_summary(path):
+    text = path.read_text()
+    fm = ata.frontmatter(text)
+    sec = sections(text)
+    return {
+        "stem": path.stem,
+        "data": fm.get("data", ""),
+        "titulo": fm.get("titulo") or path.stem,
+        "tipo": fm.get("tipo") or "",
+        "duracao_min": fm.get("duracao_min") or 0,
+        "participantes": fm.get("participantes") if isinstance(fm.get("participantes"), list) else [],
+        "tags": fm.get("tags") if isinstance(fm.get("tags"), list) else [],
+        "resumo": sec.get("Resumo", ""),
+    }
+
+
+def meetings():
+    return sorted((meeting_summary(p) for p in ata.MEETINGS.glob("*.md")),
+                  key=lambda m: m["stem"], reverse=True)
+
+
+COMMITMENT = re.compile(
+    r"^- \[( |x|X)\] \*\*([^*]+)\*\*: (.*?)(?: · até (\d{4}-\d{2}-\d{2}))?(?: · \[\[reunioes/([^|\]]+)\|([^\]]*)\]\])?\s*$")
+
+
+def line_id(line):
+    return hashlib.sha1(line.encode()).hexdigest()[:12]
+
+
+def commitments():
+    if not ata.COMMITMENTS.exists():
+        return []
+    today = f"{dt.date.today():%Y-%m-%d}"
+    out = []
+    for line in ata.COMMITMENTS.read_text().splitlines():
+        m = COMMITMENT.match(line)
+        if not m:
+            continue
+        done, who, what, due, stem, label = m.groups()
+        out.append({"id": line_id(line), "done": done != " ", "who": who.strip(), "what": what.strip(),
+                    "due": due, "overdue": bool(due and done == " " and due < today),
+                    "stem": stem, "date": label or (stem or "")[:10]})
+    return out
+
+
+def timeline(text):
+    entries = []
+    for block in re.split(r"(?m)^### ", text.partition(ata.TIMELINE)[2])[1:]:
+        head, _, body = block.partition("\n")
+        m = re.search(r"\[\[reunioes/([^|\]]+)\|([^\]]*)\]\]", head)
+        entries.append({"date": head[:10], "stem": m.group(1) if m else None,
+                        "titulo": m.group(2) if m else head,
+                        "notas": [l[2:].strip() for l in body.splitlines() if l.startswith("- ")]})
+    return entries
+
+
+def person_notes(text):
+    """The free-form "## Notas" section, without ata's placeholder comment."""
+    body = text.partition("## Notas")[2].partition(ata.TIMELINE)[0]
+    return re.sub(r"<!--.*?-->", "", body, flags=re.S).strip()
+
+
+def person_names(p):
+    return {ata.slugify(p["nome"]), *(ata.slugify(a) for a in p["aliases"])}
+
+
+def person_summary(p, all_commitments, by_stem):
+    text = p["path"].read_text()
+    fm = ata.frontmatter(text)
+    names = person_names(p)
+    mine = [c for c in all_commitments if ata.slugify(c["who"]) in names]
+    entries = timeline(text)
+    one_on_ones = [e for e in entries if by_stem.get(e["stem"], {}).get("tipo") == "1:1"]
+    last = entries[0]["date"] if entries else (fm.get("ultima_reuniao") or None)
+    last_1on1 = one_on_ones[0]["date"] if one_on_ones else None
+    signals = []
+    if last_1on1:
+        days = (dt.date.today() - dt.date.fromisoformat(last_1on1)).days
+        if days > 21:
+            signals.append(f"sem 1:1 há {days} dias")
+    overdue = sum(1 for c in mine if c["overdue"])
+    if overdue:
+        signals.append(f"{overdue} compromisso{'s' if overdue > 1 else ''} atrasado{'s' if overdue > 1 else ''}")
+    return {
+        "slug": p["path"].stem, "nome": p["nome"], "papel": fm.get("papel") or "",
+        "email": fm.get("email") or "", "aliases": p["aliases"],
+        "ultima_reuniao": last, "ultima_1on1": last_1on1, "reunioes": len(entries),
+        "abertos": sum(1 for c in mine if not c["done"]), "sinais": signals,
+        "recente": entries[0]["notas"][:2] if entries else [],
+    }
+
+
+def find_slug(slug):
+    for p in ata.people():
+        if p["path"].stem == slug:
+            return p
+    return None
+
+
+def search(q):
+    q = q.strip().lower()
+    if len(q) < 2:
+        return []
+    hits = []
+    files = sorted(ata.MEETINGS.glob("*.md"), reverse=True) + sorted(ata.PEOPLE.glob("*.md"))
+    files += [f for f in (ata.COMMITMENTS, ata.DECISIONS) if f.exists()]
+    for f in files:
+        text = f.read_text()
+        low = text.lower()
+        i = low.find(q)
+        if i < 0:
+            continue
+        a, b = max(0, i - 80), min(len(text), i + len(q) + 120)
+        kind = "reuniao" if f.parent == ata.MEETINGS else "pessoa" if f.parent == ata.PEOPLE else "ficheiro"
+        title = ata.frontmatter(text).get("titulo") or ata.frontmatter(text).get("nome") or f.stem
+        hits.append({"kind": kind, "stem": f.stem, "titulo": title, "count": low.count(q),
+                     "snippet": ("…" if a else "") + text[a:b].replace("\n", " ") + ("…" if b < len(text) else "")})
+    return hits[:50]
+
+
+# ---------------------------------------------------------------- writes
+
+def toggle_commitment(cid):
+    with LOCK:
+        lines = ata.COMMITMENTS.read_text().splitlines()
+        for i, line in enumerate(lines):
+            if line_id(line) == cid:
+                lines[i] = ("- [ ] " + line[6:]) if line.lower().startswith("- [x] ") else ("- [x] " + line[6:])
+                ata.COMMITMENTS.write_text("\n".join(lines) + "\n")
+                return line_id(lines[i])
+    raise KeyError("compromisso não encontrado (o ficheiro mudou?)")
+
+
+def add_commitment(who, what, due):
+    who, what = who.strip(), what.strip().replace("\n", " ")
+    if not who or not what:
+        raise ValueError("falta quem ou o quê")
+    if due and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
+        raise ValueError("prazo deve ser AAAA-MM-DD")
+    with LOCK:
+        text = ata.COMMITMENTS.read_text() if ata.COMMITMENTS.exists() else ata.COMMITMENTS_HEADER
+        line = f"- [ ] **{who}**: {what}" + (f" · até {due}" if due else "")
+        ata.COMMITMENTS.write_text(text.rstrip("\n") + "\n" + line + "\n")
+
+
+def save_person(slug, data):
+    p = find_slug(slug)
+    if p is None:
+        raise KeyError("pessoa não encontrada")
+    with LOCK:
+        text = p["path"].read_text()
+        if "notas" in data:
+            notes = data["notas"].strip()
+            head, sep, rest = text.partition("## Notas")
+            tail = rest.partition(ata.TIMELINE)
+            text = (head + sep + "\n\n" + (notes + "\n\n" if notes else "")
+                    + (tail[1] + tail[2] if tail[1] else ""))
+        for key in ("papel", "email"):
+            if key in data:
+                value = json.dumps(str(data[key]).strip(), ensure_ascii=False)
+                if re.search(rf"(?m)^{key}:", text.partition("\n---\n")[0]):
+                    text = ata.set_frontmatter(text, key, value)
+                else:
+                    text = text.replace("\n---\n", f"\n{key}: {value}\n---\n", 1)
+        if "aliases" in data:
+            aliases = [a.strip() for a in data["aliases"] if isinstance(a, str) and a.strip()]
+            text = ata.set_frontmatter(text, "aliases", ata.yaml_list(aliases))
+        p["path"].write_text(text)
+
+
+def add_person(name):
+    name = name.strip()
+    if not name:
+        raise ValueError("falta o nome")
+    if ata.find_person(name, ata.people()):
+        raise ValueError(f"{name} já existe")
+    ata.PEOPLE.mkdir(parents=True, exist_ok=True)
+    path = ata.PEOPLE / f"{ata.slugify(name)}.md"
+    path.write_text(ata.PERSON_TEMPLATE.format(
+        name=json.dumps(name, ensure_ascii=False), title=name, date="", timeline=ata.TIMELINE))
+    return path.stem
+
+
+def ask(question):
+    if not shutil.which("claude"):
+        raise RuntimeError("precisa do Claude Code (claude) instalado")
+    out = subprocess.run(
+        ["claude", "-p", "--model", "sonnet", "--allowedTools", "Read", "Grep", "Glob"],
+        input=question, capture_output=True, text=True, timeout=600, cwd=str(ata.BRAIN))
+    if out.returncode != 0 or not out.stdout.strip():
+        raise RuntimeError(out.stderr.strip()[:300] or "sem resposta")
+    return out.stdout.strip()
+
+
+def run_ata(*args):
+    """Long operations (re-summarizing) reuse the CLI in a subprocess, so a failure
+    there (it can sys.exit) never takes the server down."""
+    out = subprocess.run([sys.executable, str(Path(ata.__file__).resolve()), *args],
+                         capture_output=True, text=True, timeout=900)
+    if out.returncode != 0:
+        raise RuntimeError((out.stderr or out.stdout).strip().splitlines()[-1:] or ["falhou"])
+    return out.stdout
+
+
+# ---------------------------------------------------------------- HTTP
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ata"
+
+    def log_message(self, *args):  # quiet
+        pass
+
+    def _host_ok(self):
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+        return host in ("127.0.0.1", "localhost")
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
+        data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def _error(self, code, msg):
+        self._send(code, {"error": msg if isinstance(msg, str) else str(msg)})
+
+    def _body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}") if n else {}
+
+    # --- GET
+
+    def do_GET(self):
+        if not self._host_ok():
+            return self._error(403, "host")
+        url = urlparse(self.path)
+        path, q = unquote(url.path), parse_qs(url.query)
+        try:
+            if path.startswith("/api/"):
+                return self._send(200, self.get_api(path[5:], q))
+            if path.startswith("/audio/"):
+                return self.send_audio(path[7:])
+            return self.send_static(path)
+        except KeyError as e:
+            return self._error(404, e.args[0] if e.args else "não encontrado")
+        except Exception as e:  # keep serving; show the error in the page
+            return self._error(500, f"{type(e).__name__}: {e}")
+
+    def get_api(self, route, q):
+        if route == "overview":
+            all_c = commitments()
+            ms = meetings()
+            by_stem = {m["stem"]: m for m in ms}
+            team = [person_summary(p, all_c, by_stem) for p in ata.people()]
+            team.sort(key=lambda t: (t["ultima_reuniao"] or ""), reverse=True)
+            return {"owner": ata.OWNER, "brain": str(ata.BRAIN), "team": team,
+                    "abertos": sum(1 for c in all_c if not c["done"]),
+                    "atrasados": sum(1 for c in all_c if c["overdue"]),
+                    "reunioes": ms[:5]}
+        if route == "meetings":
+            return meetings()
+        if route.startswith("meeting/"):
+            stem = route[8:]
+            f = ata.MEETINGS / f"{stem}.md"
+            if not f.exists() or "/" in stem:
+                raise KeyError("reunião não encontrada")
+            text = f.read_text()
+            data = meeting_summary(f)
+            data["secoes"] = {k: v for k, v in sections(text).items() if k != "Transcrição"}
+            data["transcricao"] = transcript(text)
+            data["audio"] = ata.frontmatter(text).get("audio", "")
+            voices = ata.load_json(ata.SPEAKERS / f"{stem}.json", {})
+            data["falantes"] = [{"label": k, "source": v.get("source", "")} for k, v in voices.items()]
+            # meetings from before voice prints: still let "Pessoa N" be named
+            for label in sorted({l["who"] for l in data["transcricao"]}):
+                if re.fullmatch(r"Pessoa \d+", label) and label not in voices:
+                    data["falantes"].append({"label": label, "source": "sem-voz"})
+            known = ata.people()
+            data["pessoas"] = {who: ata.find_person(who, known)["path"].stem
+                               for who in {l["who"] for l in data["transcricao"]} | set(data["participantes"])
+                               if ata.find_person(who, known)}
+            return data
+        if route == "commitments":
+            return commitments()
+        if route == "decisions":
+            if not ata.DECISIONS.exists():
+                return []
+            out = []
+            for block in re.split(r"(?m)^## ", ata.DECISIONS.read_text())[1:]:
+                head, _, body = block.partition("\n")
+                m = re.search(r"\[\[reunioes/([^|\]]+)\|([^\]]*)\]\]", head)
+                out.append({"date": head[:10], "stem": m.group(1) if m else None,
+                            "titulo": m.group(2) if m else head,
+                            "decisoes": [l[2:] for l in body.splitlines() if l.startswith("- ")]})
+            return out
+        if route == "people":
+            return [{"slug": p["path"].stem, "nome": p["nome"]} for p in ata.people()]
+        if route.startswith("person/"):
+            p = find_slug(route[7:])
+            if p is None:
+                raise KeyError("pessoa não encontrada")
+            all_c = commitments()
+            by_stem = {m["stem"]: m for m in meetings()}
+            text = p["path"].read_text()
+            data = person_summary(p, all_c, by_stem)
+            names = person_names(p)
+            data["notas"] = person_notes(text)
+            data["timeline"] = timeline(text)
+            for e in data["timeline"]:
+                e["tipo"] = by_stem.get(e["stem"], {}).get("tipo", "")
+            data["compromissos"] = [c for c in all_c if ata.slugify(c["who"]) in names]
+            # the owner's promises made in meetings with this person
+            stems = {e["stem"] for e in data["timeline"]}
+            data["meus"] = [c for c in all_c if ata.is_owner(c["who"]) and c["stem"] in stems]
+            b = ata.BRIEFINGS / f"{p['path'].stem}.md"
+            if b.exists():
+                raw = b.read_text()
+                m = re.match(r"<!-- (.*?) -->\n# [^\n]*\n\n", raw)
+                data["briefing"] = {"quando": m.group(1) if m else "", "texto": raw[m.end():] if m else raw}
+            return data
+        if route == "search":
+            return search((q.get("q") or [""])[0])
+        raise KeyError("rota desconhecida")
+
+    def send_static(self, path):
+        rel = "index.html" if path in ("", "/") else path.lstrip("/")
+        f = (WEB / rel).resolve()
+        if WEB.resolve() not in f.parents or not f.is_file():
+            raise KeyError("não encontrado")
+        ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype.endswith("javascript"):
+            ctype += "; charset=utf-8"
+        self._send(200, f.read_bytes(), ctype)
+
+    def send_audio(self, rel):
+        f = (ata.AUDIO / Path(rel).name).resolve()
+        if not f.is_file():
+            raise KeyError("áudio não encontrado")
+        size = f.stat().st_size
+        start, end = 0, size - 1
+        rng = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+        if rng and (rng.group(1) or rng.group(2)):
+            if rng.group(1):
+                start = int(rng.group(1))
+                end = int(rng.group(2)) if rng.group(2) else size - 1
+            else:
+                start = max(0, size - int(rng.group(2)))
+            end = min(end, size - 1)
+        with f.open("rb") as fh:
+            fh.seek(start)
+            data = fh.read(end - start + 1)
+        extra = {"Accept-Ranges": "bytes"}
+        if rng:
+            extra["Content-Range"] = f"bytes {start}-{end}/{size}"
+        self._send(206 if rng else 200, data, "audio/mp4", extra)
+
+    # --- POST
+
+    def do_POST(self):
+        if not self._host_ok() or self.headers.get("X-Ata") != "1":
+            return self._error(403, "pedido recusado")
+        route = urlparse(self.path).path[5:] if self.path.startswith("/api/") else ""
+        try:
+            body = self._body()
+            return self._send(200, self.post_api(route, body) or {"ok": True})
+        except KeyError as e:
+            return self._error(404, e.args[0] if e.args else "não encontrado")
+        except (ValueError, RuntimeError) as e:
+            return self._error(400, e.args[0] if e.args else str(e))
+        except Exception as e:
+            return self._error(500, f"{type(e).__name__}: {e}")
+
+    def post_api(self, route, body):
+        if route == "commitments/toggle":
+            return {"id": toggle_commitment(body.get("id", ""))}
+        if route == "commitments/add":
+            return add_commitment(body.get("who", ""), body.get("what", ""), body.get("due") or None)
+        if route.startswith("person/"):
+            return save_person(route[7:], body)
+        if route == "people/add":
+            return {"slug": add_person(body.get("nome", ""))}
+        if route.startswith("briefing/"):
+            p = find_slug(route[9:])
+            if p is None:
+                raise KeyError("pessoa não encontrada")
+            run_ata("briefing", p["nome"])
+            return {"ok": True}
+        if route == "speaker":
+            note = ata.MEETINGS / f"{body.get('stem', '')}.md"
+            if not note.exists() or "/" in body.get("stem", ""):
+                raise KeyError("reunião não encontrada")
+            label, name = body.get("label", "").strip(), body.get("name", "").strip()
+            if not label or not name:
+                raise ValueError("falta o nome")
+            run_ata("name", str(note), label, name)
+            return {"ok": True}
+        if route == "refresh":
+            note = ata.MEETINGS / f"{body.get('stem', '')}.md"
+            if not note.exists():
+                raise KeyError("reunião não encontrada")
+            run_ata("refresh", str(note))
+            return {"ok": True}
+        if route == "ask":
+            return {"answer": ask(body.get("question", ""))}
+        raise KeyError("rota desconhecida")
+
+
+def serve(module, port=0, open_browser=True):
+    global ata
+    ata = module
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/"
+    print(f"ATA_UI {url}", flush=True)  # the menu bar app reads this line
+    if open_browser:
+        threading.Timer(0.3, webbrowser.open, [url]).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass

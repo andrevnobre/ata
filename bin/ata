@@ -5,6 +5,8 @@
   ata process <folder> [title]     (re)process an existing recording
   ata refresh <note.md>...         summarize a note again and update people/commitments/decisions
   ata name <note.md> <label> <name>   name a voice ("Pessoa 2" → "Marta"); ata learns it for next time
+  ata briefing "Nome"              prepare a 1:1: open commitments, topics to pick up, questions
+  ata serve [--port N]             open the second brain in the browser (team, people, commitments…)
   ata --no-summary ...             don't send the transcript to Claude for a summary
 
 Audio and transcription never leave the Mac. Only the summary uses Claude
@@ -709,6 +711,78 @@ def file_note(when, minutes, summary, transcript, title_hint, stem, audio_rel):
     return title, note_path
 
 
+# ---------------------------------------------------------------- briefings
+
+BRIEFINGS = BRAIN / ".ata" / "briefings"
+
+BRIEFING_PROMPT = """És o assistente de {owner}, que é gestor(a) de engenharia. Prepara um briefing curto
+para a próxima conversa com {name}, a partir das notas abaixo (página da pessoa, compromissos
+em aberto e as últimas reuniões em que participou). Hoje é {today}.
+
+Responde em Markdown, em português, com estas secções (omite as que ficarem vazias):
+## Em 30 segundos
+2 ou 3 frases: quem é, o que tem em mãos, como estava da última vez.
+## Pendentes
+Compromissos em aberto dela/dele e de {owner} para com ela/ele, com prazos (assinala os atrasados).
+## A retomar
+Temas que ficaram em aberto ou que ela/ele levantou e merecem seguimento.
+## Perguntas sugeridas
+3 a 5 perguntas concretas para a conversa.
+## Atenção
+Sinais a ter em conta (cansaço, frustração, bloqueios repetidos), só se houver evidência nas notas.
+
+Cita a data da reunião de onde vem cada ponto, entre parênteses. Não inventes nada.
+
+NOTAS:
+"""
+
+
+def person_context(person, max_meetings=4):
+    """The text a briefing is built from: the person page, the open commitments that
+    involve them (theirs, and the owner's from meetings with them or naming them) and
+    the summaries (not transcripts) of the last meetings they appear in."""
+    page = person["path"].read_text()
+    names = {slugify(person["nome"]), *(slugify(a) for a in person["aliases"])}
+    stems = re.findall(r"\[\[reunioes/([^|\]]+)", page.partition(TIMELINE)[2])
+    commitments = []
+    for line in (COMMITMENTS.read_text().splitlines() if COMMITMENTS.exists() else []):
+        m = re.match(r"- \[ \] \*\*([^*]+)\*\*: (.*)", line)
+        if not m:
+            continue
+        who, rest = slugify(m.group(1)), slugify(m.group(2))
+        if who in names or (is_owner(m.group(1)) and (
+                any(f"reunioes/{s}|" in line for s in stems) or any(n and n in rest for n in names))):
+            commitments.append(line)
+    meetings = []
+    for stem in sorted(set(stems), reverse=True)[:max_meetings]:
+        note = MEETINGS / f"{stem}.md"
+        if note.exists():
+            meetings.append(f"### Reunião {stem}\n" + note.read_text().partition("## Transcrição")[0])
+    return "\n\n".join([f"## Página de {person['nome']}\n{page}",
+                          "## Compromissos em aberto\n" + ("\n".join(commitments) or "(nenhum)"),
+                          "## Últimas reuniões\n" + ("\n\n".join(meetings) or "(nenhuma)")])
+
+
+def briefing(name):
+    """Generate (and cache) a 1:1 briefing for a person. Returns Markdown."""
+    person = find_person(name, people())
+    if person is None:
+        sys.exit(f"não conheço ninguém chamado {name} (ver pessoas/)")
+    if not shutil.which("claude"):
+        sys.exit("o briefing precisa do Claude Code (claude) instalado")
+    prompt = BRIEFING_PROMPT.format(owner=OWNER or "o utilizador", name=person["nome"],
+                                    today=f"{dt.date.today():%Y-%m-%d} ({WEEKDAYS[dt.date.today().weekday()]})")
+    out = subprocess.run(["claude", "-p", "--model", "sonnet"], input=prompt + person_context(person),
+                         capture_output=True, text=True, timeout=600, cwd=tempfile.gettempdir())
+    text = out.stdout.strip()
+    if out.returncode != 0 or not text:
+        sys.exit("o briefing falhou: " + (out.stderr.strip()[:300] or "sem resposta"))
+    BRIEFINGS.mkdir(parents=True, exist_ok=True)
+    (BRIEFINGS / f"{person['path'].stem}.md").write_text(
+        f"<!-- {dt.datetime.now():%Y-%m-%d %H:%M} -->\n# Briefing: {person['nome']}\n\n{text}\n")
+    return text
+
+
 # ---------------------------------------------------------------- pipeline
 
 def process(folder, title_hint=None, with_summary=True):
@@ -812,13 +886,20 @@ def main():
     if args[:1] in (["-h"], ["--help"]):
         print(__doc__)
         return
-    for tool in ("ffmpeg", "ffprobe", "whisper-cli"):
-        if not shutil.which(tool):
-            sys.exit(f"missing '{tool}' (brew install ffmpeg whisper-cpp)")
-    if not WHISPER_MODEL.exists() or not VAD_MODEL.exists():
-        sys.exit(f"missing models in {MODELS} (run ./install.sh)")
     MEETINGS.mkdir(parents=True, exist_ok=True)
 
+    # Commands that only read and write the second brain.
+    if args[:1] == ["briefing"]:
+        if len(args) != 2:
+            sys.exit('usage: ata briefing "Nome"')
+        print(briefing(args[1]))
+        return
+    if args[:1] == ["serve"]:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import ata_server  # bin/ata_server.py
+        port = int(args[args.index("--port") + 1]) if "--port" in args else 0
+        ata_server.serve(sys.modules[__name__], port, open_browser="--no-browser" not in args)
+        return
     if args[:1] == ["name"]:
         if len(args) != 4:
             sys.exit('usage: ata name <note.md> "Pessoa 2" "Nome"')
@@ -830,7 +911,14 @@ def main():
             sys.exit("usage: ata refresh <note.md>...")
         for note in args[1:]:
             refresh(note)
-    elif args[:1] == ["process"]:
+        return
+
+    for tool in ("ffmpeg", "ffprobe", "whisper-cli"):
+        if not shutil.which(tool):
+            sys.exit(f"missing '{tool}' (brew install ffmpeg whisper-cpp)")
+    if not WHISPER_MODEL.exists() or not VAD_MODEL.exists():
+        sys.exit(f"missing models in {MODELS} (run ./install.sh)")
+    if args[:1] == ["process"]:
         if len(args) < 2:
             sys.exit("usage: ata process <folder> [title]")
         process(args[1], args[2] if len(args) > 2 else None, with_summary)

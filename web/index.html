@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ata</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="logo">◉</span> Ata</div>
+    <form class="search" id="search-form" role="search">
+      <input id="search" type="search" placeholder="Procurar…  ⌘K" autocomplete="off" aria-label="Procurar">
+    </form>
+    <nav>
+      <a href="#/" data-nav="equipa">Equipa</a>
+      <a href="#/compromissos" data-nav="compromissos">Compromissos <span class="count" id="nav-abertos"></span></a>
+      <a href="#/reunioes" data-nav="reunioes">Reuniões</a>
+      <a href="#/decisoes" data-nav="decisoes">Decisões</a>
+      <a href="#/perguntar" data-nav="perguntar">Perguntar</a>
+    </nav>
+    <div class="sidebar-foot" id="brain-path"></div>
+  </aside>
+  <main id="app" tabindex="-1"><p class="muted">A carregar…</p></main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,509 @@
+// Ata: a local window onto the second brain. No build step, no dependencies.
+"use strict";
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const app = $("#app");
+
+// ------------------------------------------------------------------ helpers
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Ata": "1" }, body: JSON.stringify(body),
+  };
+  const res = await fetch("/api/" + path, opts);
+  const data = await res.json().catch(() => ({ error: "resposta inválida" }));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+function toast(msg, error = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = "show" + (error ? " error" : "");
+  clearTimeout(t._h);
+  t._h = setTimeout(() => (t.className = ""), error ? 6000 : 2500);
+}
+
+const MONTHS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+function fmtDate(iso) {
+  if (!iso) return "";
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  const same = y === new Date().getFullYear();
+  return `${d} ${MONTHS[m - 1]}${same ? "" : " " + y}`;
+}
+function ago(iso) {
+  if (!iso) return "nunca";
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(iso.slice(0, 10) + "T00:00").getTime()) / 864e5);
+  if (days <= 0) return "hoje";
+  if (days === 1) return "ontem";
+  if (days < 14) return `há ${days} dias`;
+  if (days < 60) return `há ${Math.round(days / 7)} semanas`;
+  return `há ${Math.round(days / 30)} meses`;
+}
+const clock = (t) => {
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0");
+};
+const isOwner = (who, owner) => who === "Eu" || (owner && who.toLowerCase() === owner.toLowerCase());
+
+// A deliberately small Markdown renderer for what ata writes: headings, lists,
+// bold/italic, inline code, links and [[wikilinks]] into the app's own routes.
+function inline(s) {
+  return esc(s)
+    .replace(/\[\[(reunioes|pessoas)\/([^|\]]+)\|([^\]]*)\]\]/g, (_, kind, target, label) =>
+      `<a href="#/${kind === "reunioes" ? "reuniao" : "pessoa"}/${encodeURIComponent(target)}">${label}</a>`)
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[^*])\*([^*]+)\*/g, "$1<i>$2</i>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
+function md(text) {
+  const out = [];
+  let list = false, para = [];
+  const flush = () => {
+    if (para.length) out.push(`<p>${inline(para.join(" "))}</p>`);
+    para = [];
+  };
+  for (const raw of String(text || "").replace(/<!--[\s\S]*?-->/g, "").split("\n")) {
+    const line = raw.trimEnd();
+    const h = line.match(/^(#{1,4}) (.*)/);
+    const li = line.match(/^\s*[-*] (\[( |x|X)\] )?(.*)/);
+    if (!li && list) { out.push("</ul>"); list = false; }
+    if (h) { flush(); const n = Math.min(h[1].length + 1, 4); out.push(`<h${n}>${inline(h[2])}</h${n}>`); }
+    else if (li) {
+      flush();
+      if (!list) { out.push("<ul>"); list = true; }
+      const box = li[1] ? (li[2] === " " ? "☐ " : "☑ ") : "";
+      out.push(`<li>${box}${inline(li[3])}</li>`);
+    } else if (!line.trim()) flush();
+    else para.push(line);
+  }
+  flush();
+  if (list) out.push("</ul>");
+  return `<div class="md">${out.join("")}</div>`;
+}
+
+function busy(btn, label) {
+  const old = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span>${esc(label)}`;
+  return () => { btn.disabled = false; btn.innerHTML = old; };
+}
+
+let state = { owner: "" };
+
+// ------------------------------------------------------------------ views
+
+const views = {
+  async equipa() {
+    const o = await api("overview");
+    state.owner = o.owner;
+    $("#brain-path").textContent = o.brain;
+    $("#nav-abertos").textContent = o.abertos || "";
+    const cards = o.team.map((p) => `
+      <a class="card" href="#/pessoa/${encodeURIComponent(p.slug)}">
+        <div class="row"><span class="name">${esc(p.nome)}</span><span class="spacer"></span>
+          ${p.abertos ? `<span class="chip accent">${p.abertos} em aberto</span>` : ""}</div>
+        <div class="muted small">${esc(p.papel || "")}${p.papel ? " · " : ""}última reunião ${ago(p.ultima_reuniao)}</div>
+        ${p.sinais.map((s) => `<span class="chip warn">${esc(s)}</span>`).join(" ")}
+        ${p.recente.length ? `<ul>${p.recente.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+      </a>`).join("");
+    app.innerHTML = `<div class="page">
+      <div class="header"><div class="titles"><h1>Equipa</h1>
+        <div class="muted">As pessoas com quem ${o.owner ? esc(o.owner) + " fala" : "falas"}, pelo que ficou das reuniões.</div></div>
+        <button class="btn" id="add-person">+ Pessoa</button></div>
+      <div class="stats">
+        <a class="card stat" href="#/compromissos" style="text-decoration:none"><b>${o.abertos}</b><span>compromissos em aberto</span></a>
+        <a class="card stat" href="#/compromissos" style="text-decoration:none"><b style="color:${o.atrasados ? "var(--danger)" : "inherit"}">${o.atrasados}</b><span>atrasados</span></a>
+        <div class="card stat"><b>${o.team.length}</b><span>pessoas</span></div>
+      </div>
+      <h2>Pessoas</h2>
+      ${o.team.length ? `<div class="cards">${cards}</div>` :
+        `<div class="empty">Ainda não há pessoas. Aparecem sozinhas depois das reuniões, ou adiciona com “+ Pessoa”.</div>`}
+      <h2>Reuniões recentes</h2>
+      ${meetingList(o.reunioes)}
+      <p><a href="#/reunioes" class="muted small">Ver todas →</a></p>
+    </div>`;
+    $("#add-person").onclick = async () => {
+      const nome = prompt("Nome da pessoa:");
+      if (!nome) return;
+      try { const r = await api("people/add", { nome }); location.hash = "#/pessoa/" + r.slug; }
+      catch (e) { toast(e.message, true); }
+    };
+  },
+
+  async pessoa(slug) {
+    const p = await api("person/" + slug);
+    const open = p.compromissos.filter((c) => !c.done), done = p.compromissos.filter((c) => c.done);
+    const mine = p.meus.filter((c) => !c.done);
+    app.innerHTML = `<div class="page">
+      <div class="header"><div class="titles">
+        <div class="muted small"><a href="#/">Equipa</a> /</div>
+        <h1>${esc(p.nome)}</h1>
+        <div class="muted">${esc(p.papel || "sem papel definido")} · última reunião ${ago(p.ultima_reuniao)}
+          ${p.ultima_1on1 ? ` · última 1:1 ${ago(p.ultima_1on1)}` : ""}</div>
+        <div class="row" style="margin-top:6px">${p.sinais.map((s) => `<span class="chip warn">${esc(s)}</span>`).join("")}</div>
+      </div>
+      <button class="btn primary" id="brief">Preparar 1:1</button></div>
+      <div id="briefing">${p.briefing ? briefingCard(p.briefing) : ""}</div>
+      <div class="grid2">
+        <section>
+          <h2>Linha do tempo</h2>
+          ${p.timeline.length ? p.timeline.map((e) => `
+            <div class="timeline-entry">
+              <div class="row"><b>${fmtDate(e.date)}</b>
+                ${e.stem ? `<a href="#/reuniao/${encodeURIComponent(e.stem)}">${esc(e.titulo)}</a>` : esc(e.titulo)}
+                ${e.tipo ? `<span class="chip">${esc(e.tipo)}</span>` : ""}</div>
+              <ul>${e.notas.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>
+            </div>`).join("") : `<div class="empty">Ainda sem reuniões.</div>`}
+        </section>
+        <section>
+          <h2>Compromissos de ${esc(p.nome)}</h2>
+          ${commitmentList(open, { showWho: false })}
+          ${done.length ? `<details><summary class="muted small">${done.length} feitos</summary>${commitmentList(done, { showWho: false })}</details>` : ""}
+          ${mine.length ? `<h2>Os teus, combinados com ${esc(p.nome)}</h2>${commitmentList(mine, { showWho: false })}` : ""}
+          <h2>Notas</h2>
+          <textarea id="notes" placeholder="O que queres lembrar sobre ${esc(p.nome)}: contexto, objetivos, como gosta de receber feedback…">${esc(p.notas)}</textarea>
+          <h2>Detalhes</h2>
+          <div class="list">
+            <label class="item"><span class="body">Papel</span><input type="text" id="papel" value="${esc(p.papel)}" placeholder="ex.: Senior Engineer"></label>
+            <label class="item"><span class="body">Email <span class="muted small">(liga ao calendário)</span></span><input type="email" id="email" value="${esc(p.email)}"></label>
+            <label class="item"><span class="body">Outros nomes <span class="muted small">(separados por vírgula)</span></span><input type="text" id="aliases" value="${esc(p.aliases.join(", "))}"></label>
+          </div>
+          <div class="row" style="margin-top:10px"><span class="spacer"></span><button class="btn" id="save">Guardar</button></div>
+        </section>
+      </div></div>`;
+    bindCommitments();
+    $("#save").onclick = async () => {
+      try {
+        await api("person/" + slug, {
+          notas: $("#notes").value, papel: $("#papel").value, email: $("#email").value,
+          aliases: $("#aliases").value.split(",").map((s) => s.trim()).filter(Boolean),
+        });
+        toast("Guardado");
+      } catch (e) { toast(e.message, true); }
+    };
+    $("#brief").onclick = async (ev) => {
+      const done = busy(ev.currentTarget, "A preparar… (~30 s)");
+      try {
+        await api("briefing/" + slug, {});
+        const fresh = await api("person/" + slug);
+        $("#briefing").innerHTML = briefingCard(fresh.briefing);
+      } catch (e) { toast(e.message, true); }
+      done();
+    };
+  },
+
+  async reuniao(stem, params) {
+    const m = await api("meeting/" + stem);
+    const sec = m.secoes;
+    const order = ["Resumo", "Decisões", "Ações", "Tópicos"];
+    const speakers = m.falantes.filter((f) => f.label !== "Eu");
+    const pending = speakers.filter((f) => f.source !== "confirmado" && f.source !== "voz");
+    const who = (w) => m.pessoas[w]
+      ? `<a href="#/pessoa/${encodeURIComponent(m.pessoas[w])}" class="who">${esc(w)}</a>`
+      : `<span class="who ${isOwner(w, state.owner) ? "eu" : ""}">${esc(w)}</span>`;
+    app.innerHTML = `<div class="page">
+      <div class="header"><div class="titles">
+        <div class="muted small"><a href="#/reunioes">Reuniões</a> /</div>
+        <h1>${esc(m.titulo)}</h1>
+        <div class="muted">${fmtDate(m.data)} ${esc(m.data.slice(11))} · ${m.duracao_min} min
+          ${m.tipo ? ` · <span class="chip">${esc(m.tipo)}</span>` : ""}
+          ${m.tags.map((t) => ` <span class="chip">#${esc(t)}</span>`).join("")}</div>
+      </div>
+      <button class="btn" id="refresh" title="Voltar a resumir a partir da transcrição">Voltar a resumir</button></div>
+      ${m.audio ? `<div class="player"><audio id="audio" controls preload="metadata" src="/audio/${encodeURIComponent(m.audio.split("/").pop())}"></audio></div>` : ""}
+      <div class="grid2">
+        <section>
+          ${order.filter((k) => sec[k]).map((k) => `<h2>${k}</h2>${md(sec[k])}`).join("")}
+          <h2>Transcrição</h2>
+          <div class="transcript">${m.transcricao.map((l, i) => `
+            <div class="line" data-t="${l.t}" id="l${i}">
+              <span class="ts" data-seek="${l.t}">${clock(l.t)}</span>${who(l.who)}<span class="said">${esc(l.text)}</span>
+            </div>`).join("") || `<div class="empty">Sem fala detetada.</div>`}</div>
+        </section>
+        <section>
+          <h2>Vozes</h2>
+          ${speakers.length ? `
+            <p class="muted small">Dá nome a uma voz e o Ata reconhece-a nas próximas reuniões.
+              ${pending.length ? "Confirmar ou corrigir volta a resumir a reunião (~30 s)." : ""}</p>
+            ${speakers.map((f) => `
+              <div class="speaker" data-label="${esc(f.label)}">
+                <b style="min-width:80px">${esc(f.label)}</b>
+                ${sourceChip(f.source)}
+                <span class="spacer"></span>
+                ${f.source === "confirmado" ? "" : `
+                  ${f.source === "claude" ? `<button class="btn" data-confirm>Confirmar</button>` : ""}
+                  <input type="text" placeholder="${f.label.startsWith("Pessoa") ? "Quem é?" : "Corrigir nome"}" list="people-list">
+                  <button class="btn" data-name>OK</button>`}
+              </div>`).join("")}
+            <datalist id="people-list"></datalist>`
+            : `<p class="muted small">Esta reunião não tem vozes separadas.</p>`}
+          ${m.participantes.length ? `<h2>Participantes</h2><div class="row">${m.participantes.map((p) =>
+            m.pessoas[p] ? `<a class="chip" href="#/pessoa/${encodeURIComponent(m.pessoas[p])}">${esc(p)}</a>` : `<span class="chip">${esc(p)}</span>`).join("")}</div>` : ""}
+        </section>
+      </div></div>`;
+
+    const audio = $("#audio");
+    app.querySelectorAll("[data-seek]").forEach((el) => el.onclick = () => {
+      if (!audio) return;
+      audio.currentTime = Number(el.dataset.seek);
+      audio.play();
+    });
+    if (audio) {
+      const lines = [...app.querySelectorAll(".line")];
+      audio.ontimeupdate = () => {
+        const t = audio.currentTime;
+        let cur = null;
+        for (const l of lines) { if (Number(l.dataset.t) <= t + 0.3) cur = l; else break; }
+        lines.forEach((l) => l.classList.toggle("current", l === cur));
+      };
+      if (params.get("t")) {
+        audio.currentTime = Number(params.get("t"));
+        const line = lines.find((l) => Number(l.dataset.t) >= Number(params.get("t")));
+        line?.scrollIntoView({ block: "center" });
+      }
+    }
+    api("people").then((ps) => {
+      const dl = $("#people-list");
+      if (dl) dl.innerHTML = ps.map((p) => `<option value="${esc(p.nome)}">`).join("");
+    });
+    const rename = async (row, name, btn) => {
+      if (!name) return;
+      const done = busy(btn, "");
+      try {
+        await api("speaker", { stem, label: row.dataset.label, name });
+        toast(`${row.dataset.label} → ${name}. Voz guardada.`);
+        views.reuniao(stem, params);
+      } catch (e) { toast(e.message, true); done(); }
+    };
+    app.querySelectorAll(".speaker").forEach((row) => {
+      const input = $("input", row);
+      $("[data-name]", row)?.addEventListener("click", (e) => rename(row, input.value.trim(), e.currentTarget));
+      input?.addEventListener("keydown", (e) => { if (e.key === "Enter") rename(row, input.value.trim(), $("[data-name]", row)); });
+      $("[data-confirm]", row)?.addEventListener("click", (e) => rename(row, row.dataset.label, e.currentTarget));
+    });
+    $("#refresh").onclick = async (ev) => {
+      const done = busy(ev.currentTarget, "A resumir…");
+      try { await api("refresh", { stem }); toast("Resumo atualizado"); views.reuniao(stem, params); }
+      catch (e) { toast(e.message, true); done(); }
+    };
+  },
+
+  async reunioes() {
+    const ms = await api("meetings");
+    const tipos = [...new Set(ms.map((m) => m.tipo).filter(Boolean))];
+    app.innerHTML = `<div class="page"><h1>Reuniões</h1>
+      <div class="tabs" id="tabs"><button class="on" data-t="">Todas</button>${tipos.map((t) => `<button data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+      <div id="list">${meetingList(ms)}</div></div>`;
+    $("#tabs").onclick = (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      $("#tabs").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+      $("#list").innerHTML = meetingList(ms.filter((m) => !b.dataset.t || m.tipo === b.dataset.t));
+    };
+  },
+
+  async compromissos() {
+    const all = await api("commitments");
+    let filter = "abertos";
+    const render = () => {
+      const list = all.filter((c) => filter === "todos" || (filter === "abertos" ? !c.done : filter === "atrasados" ? c.overdue : c.done));
+      const groups = {};
+      for (const c of list) (groups[c.who] ||= []).push(c);
+      const names = Object.keys(groups).sort((a, b) =>
+        (isOwner(b, state.owner) - isOwner(a, state.owner)) || a.localeCompare(b));
+      $("#groups").innerHTML = names.length ? names.map((n) =>
+        `<h2>${esc(n)} <span class="muted small">${groups[n].length}</span></h2>${commitmentList(groups[n], { showWho: false })}`).join("")
+        : `<div class="empty">Nada aqui.</div>`;
+      bindCommitments(render, all);
+    };
+    app.innerHTML = `<div class="page">
+      <div class="header"><div class="titles"><h1>Compromissos</h1>
+        <div class="muted">Quem ficou de fazer o quê. Vivem em <code>compromissos.md</code>.</div></div></div>
+      <form class="card row" id="add">
+        <input type="text" id="who" placeholder="Quem" list="people-list" style="width:150px" required>
+        <input type="text" id="what" placeholder="O quê" style="flex:1;min-width:200px" required>
+        <input type="date" id="due" title="Prazo (opcional)">
+        <button class="btn primary">Adicionar</button>
+        <datalist id="people-list"></datalist>
+      </form>
+      <div class="tabs" id="tabs">${["abertos", "atrasados", "feitos", "todos"].map((f) =>
+        `<button data-f="${f}" class="${f === filter ? "on" : ""}">${f[0].toUpperCase() + f.slice(1)}</button>`).join("")}</div>
+      <div id="groups"></div></div>`;
+    api("people").then((ps) => {
+      $("#people-list").innerHTML = [state.owner, ...ps.map((p) => p.nome)].filter(Boolean)
+        .map((n) => `<option value="${esc(n)}">`).join("");
+    });
+    $("#tabs").onclick = (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      filter = b.dataset.f;
+      $("#tabs").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+      render();
+    };
+    $("#add").onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api("commitments/add", { who: $("#who").value, what: $("#what").value, due: $("#due").value });
+        toast("Adicionado");
+        views.compromissos();
+      } catch (err) { toast(err.message, true); }
+    };
+    render();
+  },
+
+  async decisoes() {
+    const ds = await api("decisions");
+    const render = (q) => {
+      q = q.toLowerCase();
+      const rows = ds.map((d) => ({ ...d, decisoes: d.decisoes.filter((x) => !q || x.toLowerCase().includes(q)) }))
+        .filter((d) => d.decisoes.length);
+      $("#list").innerHTML = rows.length ? rows.map((d) => `
+        <div class="timeline-entry"><div class="row"><b>${fmtDate(d.date)}</b>
+          ${d.stem ? `<a href="#/reuniao/${encodeURIComponent(d.stem)}">${esc(d.titulo)}</a>` : esc(d.titulo)}</div>
+          <ul>${d.decisoes.map((x) => `<li>${inline(x)}</li>`).join("")}</ul></div>`).join("")
+        : `<div class="empty">Sem decisões${q ? " com esse texto" : ""}.</div>`;
+    };
+    app.innerHTML = `<div class="page"><h1>Decisões</h1>
+      <input type="text" id="filter" placeholder="Filtrar decisões…" style="width:100%;margin:12px 0">
+      <div id="list"></div></div>`;
+    $("#filter").oninput = (e) => render(e.target.value);
+    render("");
+  },
+
+  async perguntar() {
+    app.innerHTML = `<div class="page"><h1>Perguntar</h1>
+      <p class="muted">O Claude lê o teu second brain (só leitura) e responde com as fontes.</p>
+      <form id="ask" class="card">
+        <textarea id="q" placeholder="ex.: O que a Marta disse sobre a migração nas últimas semanas?  ·  Que compromissos meus estão atrasados?  ·  Resume as decisões de novembro." style="min-height:80px"></textarea>
+        <div class="row" style="margin-top:8px"><span class="muted small">⌘↵ para enviar</span><span class="spacer"></span><button class="btn primary">Perguntar</button></div>
+      </form>
+      <div id="answer" class="answer"></div></div>`;
+    const form = $("#ask");
+    $("#q").focus();
+    $("#q").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) form.requestSubmit(); };
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const q = $("#q").value.trim();
+      if (!q) return;
+      const done = busy($("button", form), "A pensar…");
+      $("#answer").innerHTML = "";
+      try {
+        const r = await api("ask", { question: q });
+        $("#answer").innerHTML = `<div class="card">${md(r.answer)}</div>`;
+      } catch (err) { toast(err.message, true); }
+      done();
+    };
+  },
+
+  async procurar(_, params) {
+    const q = params.get("q") || "";
+    $("#search").value = q;
+    const hits = await api("search?q=" + encodeURIComponent(q));
+    const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+    app.innerHTML = `<div class="page"><h1>“${esc(q)}”</h1><p class="muted">${hits.length} resultado${hits.length === 1 ? "" : "s"}</p>
+      <div class="list">${hits.map((h) => {
+        const href = h.kind === "reuniao" ? "#/reuniao/" + encodeURIComponent(h.stem)
+          : h.kind === "pessoa" ? "#/pessoa/" + encodeURIComponent(h.stem)
+          : h.stem === "compromissos" ? "#/compromissos" : "#/decisoes";
+        return `<div class="item hit"><div class="body"><a class="title" href="${href}">${esc(h.titulo)}</a>
+          <span class="chip">${h.kind === "reuniao" ? "reunião" : h.kind}</span> <span class="muted small">${h.count}×</span>
+          <div class="meta">${esc(h.snippet).replace(re, (m) => `<mark>${m}</mark>`)}</div></div></div>`;
+      }).join("") || `<div class="empty">Nada encontrado.</div>`}</div></div>`;
+  },
+};
+
+// ------------------------------------------------------------------ pieces
+
+function meetingList(ms) {
+  if (!ms.length) return `<div class="empty">Ainda não há reuniões. Grava uma a partir do ícone na barra de menu.</div>`;
+  return `<div class="list">${ms.map((m) => `
+    <div class="item"><div class="body">
+      <a class="title" href="#/reuniao/${encodeURIComponent(m.stem)}">${esc(m.titulo)}</a>
+      ${m.tipo ? `<span class="chip">${esc(m.tipo)}</span>` : ""}
+      <div class="meta">${fmtDate(m.data)} · ${m.duracao_min} min${m.participantes.length ? " · " + esc(m.participantes.join(", ")) : ""}</div>
+    </div></div>`).join("")}</div>`;
+}
+
+function commitmentList(cs, { showWho = true } = {}) {
+  if (!cs.length) return `<p class="muted small">Nenhum.</p>`;
+  return `<div class="list">${cs.map((c) => `
+    <label class="item ${c.done ? "done" : ""}">
+      <input type="checkbox" data-cid="${c.id}" ${c.done ? "checked" : ""}>
+      <span class="body"><span class="what">${showWho ? `<b>${esc(c.who)}</b>: ` : ""}${esc(c.what)}</span>
+        <div class="meta">
+          ${c.due ? `<span class="chip ${c.overdue ? "danger" : ""}">${c.overdue ? "atrasado · " : "até "}${fmtDate(c.due)}</span>` : ""}
+          ${c.stem ? `<a href="#/reuniao/${encodeURIComponent(c.stem)}">${fmtDate(c.date)}</a>` : `<span>adicionado à mão</span>`}
+        </div></span>
+    </label>`).join("")}</div>`;
+}
+
+function bindCommitments(rerender, all) {
+  app.querySelectorAll("[data-cid]").forEach((box) => box.onchange = async () => {
+    box.disabled = true;
+    try {
+      const r = await api("commitments/toggle", { id: box.dataset.cid });
+      box.closest(".item").classList.toggle("done", box.checked);
+      const c = all?.find((x) => x.id === box.dataset.cid);
+      if (c) { c.done = box.checked; c.overdue = c.overdue && !c.done; c.id = r.id; }
+      box.dataset.cid = r.id;
+      if (rerender) setTimeout(rerender, 400);
+    } catch (e) { box.checked = !box.checked; toast(e.message, true); }
+    box.disabled = false;
+  });
+}
+
+function sourceChip(source) {
+  return {
+    voz: `<span class="chip ok" title="Reconhecida pela voz">✓ voz conhecida</span>`,
+    confirmado: `<span class="chip ok">✓ confirmado</span>`,
+    claude: `<span class="chip warn" title="Deduzido pelo Claude a partir da conversa">deduzido</span>`,
+    desconhecido: `<span class="chip">por identificar</span>`,
+    "sem-voz": `<span class="chip" title="Reunião anterior às impressões de voz: o nome fica só nesta reunião">por identificar · sem voz</span>`,
+  }[source] || "";
+}
+
+function briefingCard(b) {
+  return `<div class="card" style="margin-bottom:22px;border-color:var(--accent)">
+    <div class="row"><b>Briefing</b><span class="spacer"></span><span class="muted small">gerado ${esc(b.quando)}</span></div>
+    ${md(b.texto)}</div>`;
+}
+
+// ------------------------------------------------------------------ router
+
+async function route() {
+  const [path, query] = location.hash.slice(1).split("?");
+  const parts = (path || "/").split("/").filter(Boolean).map(decodeURIComponent);
+  const params = new URLSearchParams(query || "");
+  const name = parts[0] || "equipa";
+  const view = views[name] || views.equipa;
+  document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active",
+    a.dataset.nav === name || (name === "pessoa" && a.dataset.nav === "equipa") || (name === "reuniao" && a.dataset.nav === "reunioes")));
+  try {
+    await view(parts[1], params);
+    document.title = "Ata · " + ($("h1", app)?.textContent || "");
+  } catch (e) {
+    app.innerHTML = `<div class="page"><h1>Ups</h1><p class="muted">${esc(e.message)}</p><p><a href="#/">Voltar à equipa</a></p></div>`;
+  }
+  if (!location.hash.includes("t=")) window.scrollTo(0, 0);
+}
+
+window.addEventListener("hashchange", route);
+$("#search-form").onsubmit = (e) => {
+  e.preventDefault();
+  const q = $("#search").value.trim();
+  if (q) location.hash = "#/procurar?q=" + encodeURIComponent(q);
+};
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); $("#search").focus(); $("#search").select(); }
+});
+api("overview").then((o) => {
+  state.owner = o.owner;
+  $("#brain-path").textContent = o.brain;
+  $("#nav-abertos").textContent = o.abertos || "";
+}).catch(() => {});
+route();
