@@ -734,8 +734,11 @@ ATLASSIAN_READ_TOOLS = [
     "getPagesInConfluenceSpace", "getConfluencePageDescendants",
     "getConfluencePageFooterComments", "getConfluencePageInlineComments",
 ]
-# `claude mcp add … atlassian` → "atlassian"; the claude.ai connector → "claude_ai_Atlassian"
-ATLASSIAN_SERVERS = ["atlassian", "claude_ai_Atlassian"]
+# Server names as Claude Code sees them: `claude mcp add … atlassian` → "atlassian"; a claude.ai
+# connector → "claude_ai_" + its name with spaces as underscores ("Atlassian MCP" →
+# "claude_ai_Atlassian_MCP"). ATA_ATLASSIAN_SERVER adds another name if yours differs.
+ATLASSIAN_SERVERS = ["atlassian", "claude_ai_Atlassian", "claude_ai_Atlassian_MCP"] + (
+    [os.environ["ATA_ATLASSIAN_SERVER"]] if os.environ.get("ATA_ATLASSIAN_SERVER") else [])
 
 ATLASSIAN_BRIEFING = """
 Tens acesso de leitura ao Jira e ao Confluence da empresa. Antes de escreveres, procura:
