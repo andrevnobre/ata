@@ -4,6 +4,7 @@
   ata ["optional title"]           record (Ctrl+C to stop), then process
   ata process <folder> [title]     (re)process an existing recording
   ata refresh <note.md>...         summarize a note again and update people/commitments/decisions
+  ata name <note.md> <label> <name>   name a voice ("Pessoa 2" → "Marta"); ata learns it for next time
   ata --no-summary ...             don't send the transcript to Claude for a summary
 
 Audio and transcription never leave the Mac. Only the summary uses Claude
@@ -16,6 +17,7 @@ the menu bar app doesn't see your shell's environment, so prefer the file):
   ATA_OWNER   your name, so the summary knows who "Eu" is (optional)
   ATA_DIARIZE set to 0 to skip telling apart the other participants
   ATA_DIARIZE_THRESHOLD  speaker clustering threshold (default 0.5; lower = more speakers)
+  ATA_VOICE_THRESHOLD    how similar a voice must be to a known one to be named (default 0.6)
 """
 
 import datetime as dt
@@ -191,24 +193,95 @@ def start_diarization(mono):
 
 
 def finish_diarization(proc):
-    """[(start_ms, end_ms, speaker_id)] or None."""
+    """([(start_ms, end_ms, speaker_id)], {speaker_id: voice embedding}) or (None, {})."""
     if proc is None:
-        return None
+        return None, {}
     out, _ = proc.communicate()
     if proc.returncode != 0:
         log("separação de vozes falhou; a usar \"Outros\"")
-        return None
+        return None, {}
     try:
-        return [(int(t["start"] * 1000), int(t["end"] * 1000), t["speaker"]) for t in json.loads(out)]
-    except (ValueError, KeyError):
-        return None
+        data = json.loads(out)
+        if isinstance(data, list):  # older ata-diarize: turns only
+            data = {"turns": data}
+        turns = [(int(t["start"] * 1000), int(t["end"] * 1000), t["speaker"]) for t in data["turns"]]
+        voices = {int(k): v for k, v in (data.get("voices") or {}).items()}
+        return turns, voices
+    except (ValueError, KeyError, TypeError):
+        return None, {}
 
 
-def label_speakers(words, turns):
-    """Attach a speaker label to each of the others' words: "Pessoa N" by order of
-    first appearance, picking the voice that overlaps the word the most."""
+# ---------------------------------------------------------------- voices
+#
+# Each diarized speaker comes with a voice embedding. Once you tell ata who a voice
+# is (`ata name`, or the app), the embedding goes into a small library, and in later
+# meetings that voice is labeled with the person's name instead of "Pessoa N".
+# Embeddings stay on this Mac, in <brain>/.ata/ (not in git).
+
+VOICES = BRAIN / ".ata" / "voices.json"          # {name: {"vector": [...], "samples": n}}
+SPEAKERS = BRAIN / ".ata" / "speakers"           # <meeting stem>.json: {label: {...}}
+VOICE_THRESHOLD = float(os.environ.get("ATA_VOICE_THRESHOLD", 0.6))
+
+
+def cosine(a, b):
+    dot = sum(x * y for x, y in zip(a, b))
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(y * y for y in b) ** 0.5
+    return dot / (na * nb) if na and nb else 0.0
+
+
+def load_json(path, default):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False))
+    tmp.replace(path)
+
+
+def match_voices(voices):
+    """{speaker_id: name} for the voices that clearly match someone in the library:
+    similarity above the threshold and well ahead of the second-best person."""
+    library = load_json(VOICES, {})
+    candidates = []
+    for spk, vector in voices.items():
+        scores = sorted(((cosine(vector, v["vector"]), name) for name, v in library.items()), reverse=True)
+        if scores and scores[0][0] >= VOICE_THRESHOLD and (len(scores) < 2 or scores[0][0] - scores[1][0] >= 0.1):
+            candidates.append((scores[0][0], spk, scores[0][1]))
+    matched, used = {}, set()
+    for score, spk, name in sorted(candidates, reverse=True):  # each person at most once
+        if spk not in matched and name not in used:
+            matched[spk] = name
+            used.add(name)
+    return matched
+
+
+def enroll_voice(name, vector):
+    """Add one meeting's embedding of `name` to the library (running average)."""
+    library = load_json(VOICES, {})
+    entry = library.get(name)
+    if entry:
+        n = entry.get("samples", 1)
+        mean = [(a * n + b) / (n + 1) for a, b in zip(entry["vector"], vector)]
+        norm_ = sum(x * x for x in mean) ** 0.5 or 1
+        library[name] = {"vector": [round(x / norm_, 5) for x in mean], "samples": n + 1}
+    else:
+        library[name] = {"vector": vector, "samples": 1}
+    save_json(VOICES, library)
+
+
+def label_speakers(words, turns, known=None):
+    """Attach a speaker label to each of the others' words, picking the voice that
+    overlaps the word the most. Voices in `known` ({speaker_id: name}) get that name;
+    the rest are "Pessoa N" by order of first appearance.
+    Returns (labeled words, {speaker_id: label})."""
     if not turns:
-        return [(s, e, t, "Outros") for s, e, t in words]
+        return [(s, e, t, "Outros") for s, e, t in words], {}
     speakers = []
     for start, end, _ in words:
         # A word's start time is the unreliable part (it can absorb a preceding pause),
@@ -251,16 +324,18 @@ def label_speakers(words, turns):
         if best:
             speakers[i] = best[1]
 
-    names = {}
+    names = dict(known or {})
+    unknown = 0
     labeled = []
     for (start, end, text), spk in zip(words, speakers):
         if spk is None:
             labeled.append((start, end, text, "Outros"))
             continue
         if spk not in names:
-            names[spk] = f"Pessoa {len(names) + 1}"
+            unknown += 1
+            names[spk] = f"Pessoa {unknown}"
         labeled.append((start, end, text, names[spk]))
-    return labeled
+    return labeled, names
 
 
 def merge(mine, others):
@@ -321,7 +396,7 @@ SÓ se for claro pela conversa (ex.: alguém responde a "Pedro, consegues…?");
 """
 
 
-def summarize(transcript, title_hint, when, speakers=()):
+def summarize(transcript, title_hint, when, speakers=(), attendees=()):
     if not shutil.which("claude"):
         log("claude CLI não encontrado; sem resumo")
         return None
@@ -331,6 +406,7 @@ def summarize(transcript, title_hint, when, speakers=()):
         owner=OWNER or "Eu",
         known=KNOWN_PEOPLE_PROMPT.format(names=", ".join(known)) if known else "",
         hint=(f'O utilizador indicou o tema: "{title_hint}".\n' if title_hint else "")
+        + (f"Convidados no calendário: {', '.join(attendees)}.\n" if attendees else "")
         + (SPEAKERS_PROMPT if speakers else ""))
     try:
         out = subprocess.run(
@@ -353,6 +429,43 @@ def apply_speaker_names(transcript, names):
         if name and isinstance(name, str) and re.fullmatch(r"Pessoa \d+", label):
             transcript = transcript.replace(f"] {label}:**", f"] {name.strip()}:**")
     return transcript
+
+
+def rename_voices(speaker_voices, names):
+    """Follow Claude's "Pessoa N" -> name guesses in the per-meeting voice file."""
+    if not isinstance(names, dict):
+        return speaker_voices
+    out = {}
+    for label, v in speaker_voices.items():
+        name = names.get(label)
+        if isinstance(name, str) and name.strip() and v["source"] == "desconhecido":
+            out[name.strip()] = dict(v, source="claude")
+        else:
+            out[label] = v
+    return out
+
+
+def rename_speaker(note_path, label, name, resummarize=True):
+    """Name (or confirm) a voice in one meeting: relabel the transcript, teach the
+    voice library, and update the meeting's people/commitments/decisions."""
+    note_path = Path(note_path).resolve()
+    name = name.strip()
+    text = note_path.read_text()
+    if f"] {label}:**" not in text:
+        sys.exit(f'"{label}" não aparece na transcrição')
+    if label != name:
+        text = text.replace(f"] {label}:**", f"] {name}:**")
+        note_path.write_text(text)
+    voices_file = SPEAKERS / f"{note_path.stem}.json"
+    voices = load_json(voices_file, {})
+    entry = voices.pop(label, None)
+    if entry:
+        enroll_voice(name, entry["vector"])
+        voices[name] = dict(entry, source="confirmado")
+        save_json(voices_file, voices)
+    if resummarize and label != name:
+        refresh(note_path)
+    return bool(entry)
 
 
 def slugify(text):
@@ -616,11 +729,23 @@ def process(folder, title_hint=None, with_summary=True):
         others = transcribe(system16)
         if diarization:
             log("a separar as vozes dos outros participantes…")
-        turns = finish_diarization(diarization)
+        turns, voices = finish_diarization(diarization)
+    recognized = match_voices(voices)
+    if recognized:
+        log("vozes reconhecidas: " + ", ".join(sorted(recognized.values())))
     mine = utterances([(s, e, t, "Eu") for s, e, t in mine])
-    others = utterances(label_speakers(others, turns))
+    others, labels = label_speakers(others, turns, recognized)
+    others = utterances(others)
     speakers = sorted({who for *_, who in others if who.startswith("Pessoa ")})
     transcript = merge(drop_echo(mine, others), others)
+    present = {who for *_, who in others}
+    # label -> voice, kept per meeting so a "Pessoa N" can be named (and learned) later
+    speaker_voices = {label: {"vector": voices[spk], "source": "voz" if spk in recognized else "desconhecido"}
+                      for spk, label in labels.items() if spk in voices and label in present}
+
+    meta = load_json(folder / "meta.json", {})  # written by the app: calendar event, if any
+    title_hint = title_hint or meta.get("title")
+    attendees = [a for a in meta.get("attendees", []) if isinstance(a, str)]
 
     if not transcript and seconds < 60:  # started by mistake: nothing worth keeping
         shutil.rmtree(folder)
@@ -630,8 +755,10 @@ def process(folder, title_hint=None, with_summary=True):
     summary = None
     if with_summary and transcript:
         log("a resumir com o Claude…")
-        summary = summarize(transcript, title_hint, when, speakers)
-        transcript = apply_speaker_names(transcript, (summary or {}).get("falantes"))
+        summary = summarize(transcript, title_hint, when, speakers, attendees)
+        inferred = (summary or {}).get("falantes")
+        transcript = apply_speaker_names(transcript, inferred)
+        speaker_voices = rename_voices(speaker_voices, inferred)
 
     stem = f"{when:%Y-%m-%d-%H%M}-" + slugify((summary or {}).get("titulo") or title_hint or "reuniao")
     AUDIO.mkdir(parents=True, exist_ok=True)
@@ -646,6 +773,8 @@ def process(folder, title_hint=None, with_summary=True):
     run(cmd + ["-c:a", "aac", "-b:a", "64k", str(audio_path)])
 
     title, note_path = file_note(when, minutes, summary, transcript, title_hint, stem, f"audio/{stem}.m4a")
+    if speaker_voices:
+        save_json(SPEAKERS / f"{stem}.json", speaker_voices)
     shutil.rmtree(folder)  # raw WAVs are big; the m4a and the note stay
     # The menu bar app parses these two lines.
     print(f"\n✓ {title}\n  {note_path}")
@@ -668,6 +797,9 @@ def refresh(note_path):
     if not summary:
         sys.exit("o resumo falhou; a nota ficou como estava")
     transcript = apply_speaker_names(transcript, summary.get("falantes"))
+    voices_file = SPEAKERS / f"{note_path.stem}.json"
+    if voices_file.exists():
+        save_json(voices_file, rename_voices(load_json(voices_file, {}), summary.get("falantes")))
     title, _ = file_note(when, int(fm.get("duracao_min") or 0), summary, transcript, fm.get("titulo"),
                          note_path.stem, fm.get("audio", ""))
     print(f"\n✓ {title}\n  {note_path}")
@@ -687,6 +819,12 @@ def main():
         sys.exit(f"missing models in {MODELS} (run ./install.sh)")
     MEETINGS.mkdir(parents=True, exist_ok=True)
 
+    if args[:1] == ["name"]:
+        if len(args) != 4:
+            sys.exit('usage: ata name <note.md> "Pessoa 2" "Nome"')
+        learned = rename_speaker(args[1], args[2], args[3])
+        print(f"✓ {args[2]} → {args[3]}" + (" (voz guardada)" if learned else ""))
+        return
     if args[:1] == ["refresh"]:
         if len(args) < 2:
             sys.exit("usage: ata refresh <note.md>...")

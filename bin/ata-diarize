@@ -3,7 +3,11 @@
 
   ata-diarize <16kHz-mono.wav> [--threshold 0.5] [--speakers N]
 
-Prints JSON: [{"start": seconds, "end": seconds, "speaker": 0}, ...]
+Prints JSON:
+  {"turns": [{"start": seconds, "end": seconds, "speaker": 0}, ...],
+   "voices": {"0": [256 floats], ...}}   # one voice embedding per speaker, L2-normalized
+
+The voice embeddings let ata recognize people it has met before (see bin/ata).
 
 Runs inside ata's own virtualenv (~/.local/share/ata/venv) so the main pipeline
 stays stdlib-only; `ata` calls it and skips diarization if it isn't installed.
@@ -52,6 +56,41 @@ def make_diarizer(args, provider):
         return None
 
 
+def make_extractor(provider):
+    config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(
+        model=str(EMBEDDING), num_threads=max(2, (os.cpu_count() or 4) - 2), provider=provider)
+    if not config.validate():
+        return None
+    try:
+        return sherpa_onnx.SpeakerEmbeddingExtractor(config)
+    except Exception:
+        return None
+
+
+def voice_embeddings(audio, rate, turns, extractor):
+    """Average embedding per speaker over their longest clean turns. Overlapping speech
+    and very short turns give noisy embeddings, so both are skipped."""
+    by_speaker = {}
+    for i, t in enumerate(turns):
+        overlaps = any(j != i and u.speaker != t.speaker and u.start < t.end and t.start < u.end
+                       for j, u in enumerate(turns))
+        if t.end - t.start >= 1.0 and not overlaps:
+            by_speaker.setdefault(t.speaker, []).append(t)
+    voices = {}
+    for speaker, ts in by_speaker.items():
+        vectors = []
+        for t in sorted(ts, key=lambda t: t.end - t.start, reverse=True)[:20]:
+            a, b = int(t.start * rate), int(min(t.end, t.start + 10) * rate)
+            stream = extractor.create_stream()
+            stream.accept_waveform(rate, audio[a:b])
+            stream.input_finished()
+            v = np.array(extractor.compute(stream), dtype=np.float32)
+            vectors.append(v / (np.linalg.norm(v) or 1))
+        mean = np.mean(vectors, axis=0)
+        voices[str(speaker)] = [round(float(x), 5) for x in mean / (np.linalg.norm(mean) or 1)]
+    return voices
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("wav")
@@ -70,8 +109,11 @@ def main():
     if rate != diarizer.sample_rate:
         sys.exit(f"expected {diarizer.sample_rate} Hz audio, got {rate}")
     result = diarizer.process(audio).sort_by_start_time()
-    json.dump([{"start": round(r.start, 3), "end": round(r.end, 3), "speaker": r.speaker} for r in result],
-              sys.stdout)
+    extractor = make_extractor("coreml") or make_extractor("cpu")
+    voices = voice_embeddings(audio, rate, result, extractor) if extractor else {}
+    json.dump({"turns": [{"start": round(r.start, 3), "end": round(r.end, 3), "speaker": r.speaker}
+                         for r in result],
+               "voices": voices}, sys.stdout)
 
 
 if __name__ == "__main__":
