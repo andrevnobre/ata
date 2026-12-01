@@ -83,6 +83,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
         calendar.onUpcoming = { [weak self] meeting in self?.upcoming(meeting) }
         if calendarEnabled { calendar.start() }
+
+        let missing = Pipeline.missingDependencies()
+        if !missing.isEmpty {
+            NSLog("ata: missing dependencies: %@", missing.joined(separator: ", "))
+            notify(id: "setup", category: Notif.failed, title: "Falta concluir a instalação do Ata",
+                   body: "Abra o menu do Ata → Concluir instalação… (transcrição local e modelos).")
+        }
+    }
+
+    /// Runs the setup script in Terminal, where the user sees progress and Homebrew's prompts.
+    private func runSetup() {
+        let path = Paths.setupScript.path.replacingOccurrences(of: "'", with: "'\\''")
+        let script = "tell application \"Terminal\"\nactivate\ndo script \"bash '\(path)'\"\nend tell"
+        var error: NSDictionary?
+        NSAppleScript(source: script)?.executeAndReturnError(&error)
+        if error != nil {
+            showAlert("Não foi possível abrir o Terminal", "Corra no Terminal:\n\nbash '\(Paths.setupScript.path)'")
+        }
     }
 
     /// ata://record, ata://stop, ata://toggle, ata://process-pending (for Raycast, Shortcuts, scripts).
@@ -357,6 +375,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         menu.removeAllItems()
         handlers.removeAll(keepingCapacity: true)
 
+        if !Pipeline.missingDependencies().isEmpty {
+            menu.addItem(item("Concluir instalação…") { [weak self] in self?.runSetup() })
+            menu.addItem(.separator())
+        }
         if recorder != nil {
             menu.addItem(disabled("● A gravar: \(statusItem.button?.title.trimmingCharacters(in: .whitespaces) ?? "")"))
             menu.addItem(item("Parar e processar", key: "s") { [weak self] in self?.stopRecording() })

@@ -1,7 +1,8 @@
 # ata
 
 Record your meetings on macOS, transcribe them **locally**, and file them as Markdown notes in a
-second brain you can query with Claude.
+second brain you can query with Claude. Built for engineering managers: besides the notes, it keeps
+a page per person, the commitments everyone made, the decisions, and prepares your 1:1s.
 
 *Ata* is Portuguese for "meeting minutes".
 
@@ -15,6 +16,12 @@ second brain you can query with Claude.
 - **Private by default.** Transcription runs on-device with
   [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (large-v3-turbo + Silero VAD).
   Only the optional summary step sends the transcript to Claude, and you can turn it off.
+- **Knows people by their voice.** Name a voice once and ata recognizes it in later meetings.
+  Voice prints never leave the Mac.
+- **A window for managing it.** Team overview, person pages with a timeline, commitments to tick
+  off, decisions, meetings with the audio synced to the transcript, and "ask Claude".
+- **1:1 briefings.** With calendar access, a few minutes before a 1:1 you get a briefing: open
+  commitments both ways, topics to pick up, suggested questions.
 - **Plain files.** One Markdown note per meeting, with summary, decisions, action items and the full
   transcript, plus a compressed audio file. Open the folder with [Claude Code](https://claude.com/claude-code)
   and ask "what did we decide with X last week?".
@@ -78,6 +85,12 @@ offers to record, and nudges you to stop when the call ends.
 
 ## Install
 
+**From a release:** download `Ata-<version>.dmg`, drag Ata to Applications, open it, and choose
+**Concluir instalação…** in its menu. That runs `scripts/setup-deps.sh` in Terminal (Homebrew
+packages, ~1 GB of models, the voice separation environment, the `ata` command, `~/second-brain`).
+
+**From source:**
+
 ```bash
 git clone https://github.com/andrevnobre/ata.git
 cd ata
@@ -89,15 +102,38 @@ open ~/Applications/Ata.app
 `~/.local/share/ata/models`, sets up a small virtualenv for speaker separation, builds `Ata.app` into `~/Applications`, links the `ata` CLI into
 `~/.local/bin`, and creates `~/second-brain` with a `CLAUDE.md` that explains the notes to Claude.
 
-On the first recording macOS asks for **Microphone** and **System Audio Recording** permissions.
+On the first recording macOS asks for **Microphone** and **System Audio Recording** permissions,
+and on launch for **Calendars** (optional: used for meeting titles, invitees and 1:1 briefings).
 
 > Ata.app is signed ad-hoc, so macOS may ask for permissions again after you rebuild it. Set
 > `SIGN_IDENTITY` to a Developer ID when running `macos/scripts/build-app.sh` to avoid that.
 
+### Making a release
+
+```bash
+macos/scripts/make-dmg.sh   # → dist/Ata-<version>.dmg with a self-contained Ata.app
+```
+
+The app inside carries `bin/`, `web/` and the setup script in `Contents/Resources/ata`. For other
+people to open it without Gatekeeper warnings, sign and notarize it (Apple Developer Program):
+`SIGN_IDENTITY="Developer ID Application: …" NOTARY_PROFILE=<notarytool profile> macos/scripts/make-dmg.sh`.
+
 ## Usage
 
 **Menu bar:** click the waveform icon, choose **Gravar reunião** (⌘R), and later **Parar e processar** (⌘S).
-You get a notification when the note is ready.
+You get a notification when the note is ready; clicking it opens the meeting in the window.
+
+**Window:** **Abrir o Ata** (⌘O) in the menu, or `ata serve` from a terminal (opens your browser).
+It's a local page served on `127.0.0.1` by `bin/ata_server.py` (standard library only) over the
+same Markdown files; every change you make there is written straight back to them.
+
+- *Equipa*: everyone, with open commitments and signals ("sem 1:1 há 30 dias", overdue items).
+- *Pessoa*: timeline of every meeting with them, their commitments and yours to them, your own
+  notes, role, email (matches calendar invites) and other spellings of the name. **Preparar 1:1**
+  writes a briefing.
+- *Reunião*: summary, transcript with an audio player (click a timestamp to listen), and the voices:
+  name "Pessoa 2" or confirm a name Claude guessed, and ata learns that voice.
+- *Compromissos*, *Decisões*, search (⌘K) and *Perguntar* (Claude answers from the second brain, read-only).
 
 **URL scheme** (for Raycast, Shortcuts, Stream Deck…):
 
@@ -115,6 +151,9 @@ ata "Call with Acme"              # record until Ctrl+C, then process
 ata --no-summary                  # transcript only, nothing leaves the Mac
 ata process <recording-folder>    # reprocess a recording
 ata refresh reunioes/<note>.md    # summarize a note again and update people/commitments/decisions
+ata name reunioes/<note>.md "Pessoa 2" "Marta"   # name a voice; recognized from now on
+ata briefing "Marta"              # prepare a 1:1
+ata serve                         # open the window in your browser
 ```
 
 **Ask about your meetings:**
@@ -137,6 +176,7 @@ or as environment variables for the CLI.
 | `ATA_OWNER` | (none)           | Your name, so the summary knows who "Eu" is     |
 | `ATA_DIARIZE` | `1`            | `0` to skip separating the other participants   |
 | `ATA_DIARIZE_THRESHOLD` | `0.5` | Voice clustering threshold: lower → more speakers |
+| `ATA_VOICE_THRESHOLD` | `0.6` | How close a voice must be to a known one to get its name |
 
 ## A note on consent
 
@@ -147,11 +187,15 @@ participants know you're recording.
 
 ```
 bin/ata                     processing pipeline + CLI (Python 3, stdlib only)
-bin/ata-diarize             speaker diarization (sherpa-onnx, runs in its own virtualenv)
+bin/ata-diarize             speaker diarization + voice prints (sherpa-onnx, own virtualenv)
+bin/ata_server.py           local web server for the window (`ata serve`)
+web/                        the window's page (HTML/CSS/JS, no build step)
+scripts/setup-deps.sh       dependencies, models, second brain (used by install.sh and the app)
 macos/Sources/AtaCore       recorder: mic + Core Audio process tap → WAV
 macos/Sources/ata-rec       CLI recorder
-macos/Sources/AtaBar        menu bar app
-macos/scripts/build-app.sh  builds and signs Ata.app
+macos/Sources/AtaBar        menu bar app, window (WKWebView), calendar (EventKit)
+macos/scripts/build-app.sh  builds and signs Ata.app (BUNDLE=1 for a self-contained one)
+macos/scripts/make-dmg.sh   release .dmg, optionally signed and notarized
 templates/                  CLAUDE.md for the second brain
 ```
 

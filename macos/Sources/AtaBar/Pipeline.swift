@@ -36,10 +36,24 @@ enum Paths {
     static var recordings: URL { brain.appendingPathComponent(".ata/recordings") }
     static var logs: URL { brain.appendingPathComponent(".ata/logs") }
 
-    /// Path of the `ata` script, baked into Info.plist by scripts/build-app.sh.
+    /// Path of the `ata` script, baked into Info.plist by scripts/build-app.sh: the
+    /// repo's bin/ata for a dev build, or "@bundle/…" inside Resources for a release.
     static var script: String {
-        Bundle.main.object(forInfoDictionaryKey: "AtaScript") as? String
-            ?? home.appendingPathComponent(".local/bin/ata").path
+        guard let value = Bundle.main.object(forInfoDictionaryKey: "AtaScript") as? String else {
+            return home.appendingPathComponent(".local/bin/ata").path
+        }
+        if value.hasPrefix("@bundle/"), let resources = Bundle.main.resourceURL {
+            return resources.appendingPathComponent(String(value.dropFirst(8))).path
+        }
+        return value
+    }
+
+    static var models: URL { home.appendingPathComponent(".local/share/ata/models") }
+
+    /// Setup script shipped next to the `ata` script (scripts/setup-deps.sh).
+    static var setupScript: URL {
+        URL(fileURLWithPath: script).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("scripts/setup-deps.sh")
     }
 }
 
@@ -59,7 +73,23 @@ enum Pipeline {
         env["PATH"] = ["/opt/homebrew/bin", "/usr/local/bin", Paths.home.appendingPathComponent(".local/bin").path,
                        "/usr/bin", "/bin", "/usr/sbin", "/sbin"].joined(separator: ":")
         env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"  // no __pycache__ inside a signed bundle
         return env
+    }
+
+    /// What's missing for recordings to be processed (empty when ready).
+    static func missingDependencies() -> [String] {
+        let dirs = ["/opt/homebrew/bin", "/usr/local/bin"]
+        var missing: [String] = []
+        for tool in ["ffmpeg", "whisper-cli"]
+        where !dirs.contains(where: { FileManager.default.isExecutableFile(atPath: "\($0)/\(tool)") }) {
+            missing.append(tool)
+        }
+        for model in ["ggml-large-v3-turbo-q5_0.bin", "ggml-silero-v5.1.2.bin"]
+        where !FileManager.default.fileExists(atPath: Paths.models.appendingPathComponent(model).path) {
+            missing.append(model)
+        }
+        return missing
     }
 
     /// Run `ata <args>` and wait; for short jobs like briefings. Call off the main thread.
