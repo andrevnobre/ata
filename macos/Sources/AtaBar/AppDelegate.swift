@@ -486,7 +486,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     }
 
     private func openClaude() {
-        let script = "tell application \"Terminal\"\nactivate\ndo script \"cd \(Paths.brain.path) && claude\"\nend tell"
+        // Same Claude profile as the pipeline (ATA_CLAUDE_CONFIG_DIR), e.g. the company account.
+        var command = "cd '\(Paths.brain.path)' && claude"
+        if let profile = Config.value("ATA_CLAUDE_CONFIG_DIR"), !profile.isEmpty {
+            command = "cd '\(Paths.brain.path)' && CLAUDE_CONFIG_DIR=\(profile) claude"
+        }
+        let script = "tell application \"Terminal\"\nactivate\ndo script \"\(command)\"\nend tell"
         var error: NSDictionary?
         NSAppleScript(source: script)?.executeAndReturnError(&error)
         if error != nil { NSWorkspace.shared.open(Paths.brain) }

@@ -177,6 +177,32 @@ or as environment variables for the CLI.
 | `ATA_DIARIZE` | `1`            | `0` to skip separating the other participants   |
 | `ATA_DIARIZE_THRESHOLD` | `0.5` | Voice clustering threshold: lower → more speakers |
 | `ATA_VOICE_THRESHOLD` | `0.6` | How close a voice must be to a known one to get its name |
+| `ATA_CLAUDE_CONFIG_DIR` | (none) | Claude Code profile to use, e.g. `~/.claude-work` for a company account |
+| `ATA_ATLASSIAN` | `0` | `1` lets briefings and questions read Jira/Confluence |
+
+## Jira, Confluence and a company Claude account
+
+Briefings and *Perguntar* can read Jira and Confluence (Cloud) through
+[Atlassian's MCP server](https://developer.atlassian.com/cloud/rovo-mcp/guides/getting-started/):
+what each person delivered or has stuck since the last 1:1, the current state of tickets mentioned
+in meetings, Confluence pages they wrote. Claude only gets Atlassian's **read** tools; it can't
+create or change anything there.
+
+If your work runs on a company Claude account, point ata at it, so work meetings (summaries
+included) go through the company's Claude and not a personal one:
+
+```bash
+# 1. a Claude Code profile for the company account
+CLAUDE_CONFIG_DIR=~/.claude-work claude     # then /login with the company account
+# 2. in that session, /mcp: if the company's Atlassian connector (from claude.ai) isn't listed, add it
+CLAUDE_CONFIG_DIR=~/.claude-work claude mcp add --scope user --transport http atlassian https://mcp.atlassian.com/v2/mcp
+#    and authenticate it with /mcp
+# 3. tell ata
+printf 'ATA_CLAUDE_CONFIG_DIR=~/.claude-work\nATA_ATLASSIAN=1\n' >> ~/.config/ata/env
+```
+
+Fill in each person's email in the window (or `email:` in their page) so their Jira account is
+found.
 
 ## A note on consent
 

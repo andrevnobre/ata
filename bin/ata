@@ -20,6 +20,8 @@ the menu bar app doesn't see your shell's environment, so prefer the file):
   ATA_DIARIZE set to 0 to skip telling apart the other participants
   ATA_DIARIZE_THRESHOLD  speaker clustering threshold (default 0.5; lower = more speakers)
   ATA_VOICE_THRESHOLD    how similar a voice must be to a known one to be named (default 0.6)
+  ATA_ATLASSIAN          1 = briefings and questions can read Jira/Confluence (Atlassian MCP)
+  ATA_CLAUDE_CONFIG_DIR  Claude Code profile to use (e.g. ~/.claude-work for a company account)
 """
 
 import datetime as dt
@@ -413,7 +415,7 @@ def summarize(transcript, title_hint, when, speakers=(), attendees=()):
     try:
         out = subprocess.run(
             ["claude", "-p", "--model", "sonnet"],
-            input=prompt + transcript,
+            input=prompt + transcript, env=claude_env(),
             capture_output=True, text=True, timeout=600, cwd=tempfile.gettempdir()).stdout
         return json.loads(out[out.index("{"): out.rindex("}") + 1])
     except Exception as exc:  # the summary is optional: never lose a transcript over it
@@ -716,6 +718,58 @@ def file_note(when, minutes, summary, transcript, title_hint, stem, audio_rel):
     return title, note_path
 
 
+# ---------------------------------------------------------------- Jira & Confluence
+#
+# With ATA_ATLASSIAN=1, briefings and "Perguntar" let Claude read Jira and Confluence
+# through Atlassian's MCP server, set up once in Claude Code (see README). Only read
+# tools are allowed: Claude can search and read, never create or change anything.
+
+ATLASSIAN = os.environ.get("ATA_ATLASSIAN", "0") == "1"
+ATLASSIAN_READ_TOOLS = [
+    "getAccessibleAtlassianResources", "atlassianUserInfo", "lookupJiraAccountId",
+    "search", "fetch",
+    "getJiraIssue", "searchJiraIssuesUsingJql", "getVisibleJiraProjects",
+    "getJiraIssueRemoteIssueLinks", "getJiraProjectIssueTypesMetadata",
+    "getConfluencePage", "searchConfluenceUsingCql", "getConfluenceSpaces",
+    "getPagesInConfluenceSpace", "getConfluencePageDescendants",
+    "getConfluencePageFooterComments", "getConfluencePageInlineComments",
+]
+# `claude mcp add … atlassian` → "atlassian"; the claude.ai connector → "claude_ai_Atlassian"
+ATLASSIAN_SERVERS = ["atlassian", "claude_ai_Atlassian"]
+
+ATLASSIAN_BRIEFING = """
+Tens acesso de leitura ao Jira e ao Confluence da empresa. Antes de escreveres, procura:
+- tickets do Jira atribuídos a {name}{email} atualizados nos últimos 30 dias (o que entregou,
+  o que está em curso, o que está parado ou bloqueado há mais de 5 dias);
+- os tickets mencionados nas notas abaixo, para saber o estado atual;
+- páginas do Confluence que {name} criou ou editou nos últimos 30 dias.
+Acrescenta uma secção "## No Jira e no Confluence" depois de "Pendentes", com ligações, e usa o
+estado real dos tickets nas outras secções (ex.: um compromisso já resolvido no Jira).
+Se as ferramentas falharem ou não encontrarem a pessoa, diz isso numa linha e segue só com as notas.
+"""
+
+
+# Which Claude account ata uses: ATA_CLAUDE_CONFIG_DIR points `claude` at another
+# profile (e.g. ~/.claude-work logged in with the company account), so work meetings
+# and Jira/Confluence go through the company's Claude, not a personal one.
+CLAUDE_CONFIG_DIR = os.environ.get("ATA_CLAUDE_CONFIG_DIR", "").strip()
+
+
+def claude_env():
+    env = dict(os.environ)
+    if CLAUDE_CONFIG_DIR:
+        env["CLAUDE_CONFIG_DIR"] = os.path.expanduser(CLAUDE_CONFIG_DIR)
+    return env
+
+
+def claude_cmd(*tools):
+    """`claude -p` with the given tools allowed, plus Atlassian's read tools when enabled."""
+    allowed = list(tools)
+    if ATLASSIAN:
+        allowed += [f"mcp__{server}__{tool}" for server in ATLASSIAN_SERVERS for tool in ATLASSIAN_READ_TOOLS]
+    return ["claude", "-p", "--model", "sonnet"] + (["--allowedTools", *allowed] if allowed else [])
+
+
 # ---------------------------------------------------------------- briefings
 
 BRIEFINGS = BRAIN / ".ata" / "briefings"
@@ -777,8 +831,11 @@ def briefing(name):
         sys.exit("o briefing precisa do Claude Code (claude) instalado")
     prompt = BRIEFING_PROMPT.format(owner=OWNER or "o utilizador", name=person["nome"],
                                     today=f"{dt.date.today():%Y-%m-%d} ({WEEKDAYS[dt.date.today().weekday()]})")
-    out = subprocess.run(["claude", "-p", "--model", "sonnet"], input=prompt + person_context(person),
-                         capture_output=True, text=True, timeout=600, cwd=tempfile.gettempdir())
+    if ATLASSIAN:
+        email = f" (email {person['email']})" if person.get("email") else ""
+        prompt = ATLASSIAN_BRIEFING.format(name=person["nome"], email=email) + "\n" + prompt
+    out = subprocess.run(claude_cmd(), input=prompt + person_context(person), env=claude_env(),
+                         capture_output=True, text=True, timeout=900, cwd=tempfile.gettempdir())
     text = out.stdout.strip()
     if out.returncode != 0 or not text:
         sys.exit("o briefing falhou: " + (out.stderr.strip()[:300] or "sem resposta"))

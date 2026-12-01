@@ -240,9 +240,11 @@ def add_person(name):
 def ask(question):
     if not shutil.which("claude"):
         raise RuntimeError("precisa do Claude Code (claude) instalado")
-    out = subprocess.run(
-        ["claude", "-p", "--model", "sonnet", "--allowedTools", "Read", "Grep", "Glob"],
-        input=question, capture_output=True, text=True, timeout=600, cwd=str(ata.BRAIN))
+    if ata.ATLASSIAN:
+        question += ("\n\n(Podes ler o Jira e o Confluence da empresa se ajudar a responder; "
+                     "cita as ligações dos tickets e páginas que usares.)")
+    out = subprocess.run(ata.claude_cmd("Read", "Grep", "Glob"), env=ata.claude_env(),
+                         input=question, capture_output=True, text=True, timeout=900, cwd=str(ata.BRAIN))
     if out.returncode != 0 or not out.stdout.strip():
         raise RuntimeError(out.stderr.strip()[:300] or "sem resposta")
     return out.stdout.strip()
