@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -238,22 +239,36 @@ def add_person(name):
     return path.stem
 
 
-def ask(question):
+def ask(question, session=None):
+    """One turn of a conversation with Claude over the second brain. The first turn
+    starts a Claude Code session with a known id; follow-ups resume it, so Claude
+    remembers what was asked and answered (and what it read)."""
     if not shutil.which("claude"):
         raise RuntimeError("precisa do Claude Code (claude) instalado")
-    question += ("\n\n(Documentos sobre cada pessoa — notas antigas, avaliações — estão em "
-                 "pessoas/anexos/<pessoa>/; dos .docx/.pdf lê o .txt ao lado.)")
-    if ata.ATLASSIAN:
-        question += ("\n\n(Podes ler o Jira e o Confluence da empresa se ajudar a responder; "
-                     "cita as ligações dos tickets e páginas que usares.)")
-    if ata.SLACK:
-        question += ("\n\n(Podes ler o Slack da empresa — canais e mensagens diretas — se ajudar a "
-                     "responder; nunca envies, agendes ou reajas a mensagens.)")
-    out = subprocess.run(ata.claude_cmd("Read", "Grep", "Glob"), env=ata.claude_env(),
-                         input=question, capture_output=True, text=True, timeout=900, cwd=str(ata.BRAIN))
+    question = question.strip()
+    if not question:
+        raise ValueError("falta a pergunta")
+    cmd = ata.claude_cmd("Read", "Grep", "Glob")
+    if session:
+        if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", session):
+            raise ValueError("conversa inválida")
+        cmd[2:2] = ["--resume", session]
+    else:
+        session = str(uuid.uuid4())
+        cmd[2:2] = ["--session-id", session]
+        question += ("\n\n(Documentos sobre cada pessoa — notas antigas, avaliações — estão em "
+                     "pessoas/anexos/<pessoa>/; dos .docx/.pdf lê o .txt ao lado.)")
+        if ata.ATLASSIAN:
+            question += ("\n\n(Podes ler o Jira e o Confluence da empresa se ajudar a responder; "
+                         "cita as ligações dos tickets e páginas que usares.)")
+        if ata.SLACK:
+            question += ("\n\n(Podes ler o Slack da empresa — canais e mensagens diretas — se ajudar a "
+                         "responder; nunca envies, agendes ou reajas a mensagens.)")
+    out = subprocess.run(cmd, env=ata.claude_env(), input=question, capture_output=True, text=True,
+                         timeout=900, cwd=str(ata.BRAIN))
     if out.returncode != 0 or not out.stdout.strip():
         raise RuntimeError(out.stderr.strip()[:300] or "sem resposta")
-    return out.stdout.strip()
+    return {"answer": out.stdout.strip(), "session": session}
 
 
 def run_ata(*args):
@@ -510,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
             run_ata("refresh", str(note))
             return {"ok": True}
         if route == "ask":
-            return {"answer": ask(body.get("question", ""))}
+            return ask(body.get("question", ""), body.get("session") or None)
         raise KeyError("rota desconhecida")
 
 

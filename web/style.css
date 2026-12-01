@@ -204,3 +204,12 @@ input[type=checkbox] { width: 16px; height: 16px; margin-top: 2px; accent-color:
 .dropzone.busy { opacity: .6; cursor: progress; }
 .btn.link.doc-name { color: var(--text); font-weight: 560; padding: 0; text-align: left; word-break: break-all; }
 .btn.link.doc-name:hover { color: var(--accent); }
+
+/* perguntar: a conversation */
+.chat #thread { display: flex; flex-direction: column; gap: 18px; margin-bottom: 18px; }
+.turn { display: flex; flex-direction: column; gap: 8px; }
+.turn .q {
+  align-self: flex-end; max-width: 80%; white-space: pre-wrap; padding: 8px 12px;
+  background: var(--accent-soft); border-radius: 12px 12px 4px 12px;
+}
+.turn .a.error { color: var(--danger); background: var(--danger-soft); border-color: transparent; }

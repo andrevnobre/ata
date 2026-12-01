@@ -94,6 +94,8 @@ function busy(btn, label) {
 }
 
 let state = { owner: "" };
+// the "Perguntar" conversation survives moving around the window (not a reload)
+let chat = { session: null, turns: [], draft: "" };
 window.addEventListener("dragover", (ev) => ev.preventDefault());
 window.addEventListener("drop", (ev) => ev.preventDefault());
 
@@ -411,28 +413,56 @@ const views = {
   },
 
   async perguntar() {
-    app.innerHTML = `<div class="page"><h1>Perguntar</h1>
-      <p class="muted">O Claude lê o teu second brain (só leitura) e responde com as fontes.</p>
-      <form id="ask" class="card">
-        <textarea id="q" placeholder="ex.: O que a Marta disse sobre a migração nas últimas semanas?  ·  Que compromissos meus estão atrasados?  ·  Resume as decisões de novembro." style="min-height:80px"></textarea>
-        <div class="row" style="margin-top:8px"><span class="muted small">⌘↵ para enviar</span><span class="spacer"></span><button class="btn primary">Perguntar</button></div>
-      </form>
-      <div id="answer" class="answer"></div></div>`;
-    const form = $("#ask");
-    $("#q").focus();
-    $("#q").onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) form.requestSubmit(); };
-    form.onsubmit = async (e) => {
-      e.preventDefault();
-      const q = $("#q").value.trim();
-      if (!q) return;
-      const done = busy($("button", form), "A pensar…");
-      $("#answer").innerHTML = "";
-      try {
-        const r = await api("ask", { question: q });
-        $("#answer").innerHTML = `<div class="card">${md(r.answer)}</div>`;
-      } catch (err) { toast(err.message, true); }
-      done();
+    const turn = (t) => `
+      <div class="turn">
+        <div class="q">${esc(t.q)}</div>
+        ${t.a === null ? `<div class="card a muted"><span class="spinner"></span>A pensar…</div>`
+          : t.error ? `<div class="card a error">${esc(t.error)}</div>` : `<div class="card a">${md(t.a)}</div>`}
+      </div>`;
+    const render = () => {
+      const started = chat.turns.length > 0, waiting = chat.turns.some((t) => t.a === null);
+      app.innerHTML = `<div class="page chat"><div class="header"><div class="titles"><h1>Perguntar</h1>
+          <div class="muted">O Claude lê o teu second brain (só leitura) e responde com as fontes. Podes responder-lhe para continuar a conversa.</div></div>
+          ${started ? `<button class="btn" id="new" ${waiting ? "disabled" : ""}>Nova conversa</button>` : ""}</div>
+        <div id="thread">${chat.turns.map(turn).join("")}</div>
+        <form id="ask" class="card">
+          <textarea id="q" placeholder="${started ? "Responder ou perguntar mais…"
+            : "ex.: O que a Marta disse sobre a migração nas últimas semanas?  ·  Que compromissos meus estão atrasados?  ·  Resume as decisões de novembro."}" style="min-height:${started ? 60 : 80}px">${esc(chat.draft)}</textarea>
+          <div class="row" style="margin-top:8px"><span class="muted small">⌘↵ para enviar</span><span class="spacer"></span>
+            <button class="btn primary" ${waiting ? "disabled" : ""}>${started ? "Enviar" : "Perguntar"}</button></div>
+        </form></div>`;
+      const form = $("#ask"), q = $("#q");
+      q.focus();
+      q.oninput = () => (chat.draft = q.value);
+      q.onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) form.requestSubmit(); };
+      if ($("#new")) $("#new").onclick = () => { chat = { session: null, turns: [], draft: "" }; render(); };
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const text = q.value.trim();
+        if (!text || chat.turns.some((t) => t.a === null)) return;
+        const t = { q: text, a: null }, mine = chat;
+        mine.turns.push(t);
+        mine.draft = "";
+        render();
+        window.scrollTo(0, document.body.scrollHeight);
+        try {
+          const r = await api("ask", { question: text, session: mine.session });
+          mine.session = r.session;
+          t.a = r.answer;
+        } catch (err) {
+          t.a = "";
+          t.error = err.message;
+          if (!mine.session) mine.turns.pop(), mine.draft = text;  // nothing to continue: let them retry
+        }
+        if (mine === chat && location.hash.startsWith("#/perguntar")) {
+          render();
+          const turns = document.querySelectorAll(".turn");
+          turns[turns.length - 1]?.scrollIntoView({ block: "start" });
+          if (t.error && !mine.session) toast(t.error, true);
+        }
+      };
     };
+    render();
   },
 
   // #/quem?q=email&q=name: opened by the app from a calendar event
