@@ -667,27 +667,50 @@ def same_commitment(a, b):
     return bool(ka and kb) and len(ka & kb) / min(len(ka), len(kb)) >= 0.6
 
 
+def commitment_blocks(lines):
+    """[[line, details]]: a commitment and the indented lines under it (description,
+    calendar mark), which belong to it; other lines are blocks without details."""
+    blocks = []
+    for line in lines:
+        if blocks and blocks[-1][0].startswith("- [") and line.startswith(("  ", "\t")) and line.strip():
+            blocks[-1][1].append(line)
+        else:
+            blocks.append([line, []])
+    return blocks
+
+
 def update_commitments(actions, stem, when):
+    """Merge one meeting's commitments into compromissos.md. Items already there are
+    kept as they are (ticked, edited, with details): a rephrased duplicate isn't added
+    again. Open items from this meeting that nobody touched and that the new summary
+    no longer has are dropped."""
     lines = (COMMITMENTS.read_text() if COMMITMENTS.exists() else COMMITMENTS_HEADER).splitlines()
     mine = f"[[reunioes/{stem}|"
-    # Already ticked off in a previous run: keep them and don't add them again.
-    done = [l[6:].split(" · ")[0] for l in lines if mine in l and l.lower().startswith("- [x] ")]
-    lines = [l for l in lines if not (mine in l and l.startswith("- [ ] "))]
-    while lines and not lines[-1].strip():
-        lines.pop()
-    if lines and not lines[-1].startswith("- ["):
-        lines.append("")
+    blocks = commitment_blocks(lines)
+    ours = [b for b in blocks if mine in b[0] and re.match(r"- \[[ xX]\] ", b[0])]
+    text_of = lambda b: b[0][6:].split(" · ")[0]
+    used = {id(b) for b in ours if b[1] or not b[0].startswith("- [ ] ")}  # ticked or with details
+    new = []
     for a in actions:
         what = (a.get("o_que") or "").strip()
         if not what:
             continue
         who = (a.get("quem") or "?").strip()
         who = (OWNER or "Eu") if is_owner(who) else who
-        due = f" · até {a['prazo']}" if a.get("prazo") else ""
-        if any(d.startswith(f"**{who}**:") and same_commitment(d, what) for d in done):
+        match = next((b for b in ours if text_of(b).startswith(f"**{who}**:") and same_commitment(text_of(b), what)), None)
+        if match is not None:
+            used.add(id(match))
             continue
-        lines.append(f"- [ ] **{who}**: {what}{due} · {meeting_link(stem, f'{when:%Y-%m-%d}')}")
-    COMMITMENTS.write_text("\n".join(lines) + "\n")
+        due = f" · até {a['prazo']}" if a.get("prazo") else ""
+        new.append(f"- [ ] **{who}**: {what}{due} · {meeting_link(stem, f'{when:%Y-%m-%d}')}")
+    ours_ids = {id(b) for b in ours}
+    blocks = [b for b in blocks if id(b) not in ours_ids or id(b) in used]
+    lines = [l for b in blocks for l in [b[0], *b[1]]]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if new and lines and not lines[-1].startswith(("- [", "  ")):
+        lines.append("")
+    COMMITMENTS.write_text("\n".join(lines + new) + "\n")
 
 
 def update_decisions(decisions, stem, title, when):
@@ -974,14 +997,14 @@ def person_context(person, max_meetings=4):
     names = {slugify(person["nome"]), *(slugify(a) for a in person["aliases"])}
     stems = re.findall(r"\[\[reunioes/([^|\]]+)", page.partition(TIMELINE)[2])
     commitments = []
-    for line in (COMMITMENTS.read_text().splitlines() if COMMITMENTS.exists() else []):
+    for line, details in commitment_blocks(COMMITMENTS.read_text().splitlines() if COMMITMENTS.exists() else []):
         m = re.match(r"- \[ \] \*\*([^*]+)\*\*: (.*)", line)
         if not m:
             continue
-        who, rest = slugify(m.group(1)), slugify(m.group(2))
+        who, rest = slugify(m.group(1)), slugify(m.group(2) + " " + " ".join(details))
         if who in names or (is_owner(m.group(1)) and (
                 any(f"reunioes/{s}|" in line for s in stems) or any(n and n in rest for n in names))):
-            commitments.append(line)
+            commitments.append("\n".join([line, *details]))
     meetings = []
     for stem in sorted(set(stems), reverse=True)[:max_meetings]:
         note = MEETINGS / f"{stem}.md"

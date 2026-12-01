@@ -75,6 +75,48 @@ final class CalendarWatcher {
         return meetings(from: now, to: now.addingTimeInterval(12 * 3600)).first { $0.start > now }
     }
 
+    // MARK: Adding events (a commitment as a block in the calendar)
+
+    /// Ask for access if we don't have it yet (the calendar toggle may be off).
+    func ensureAccess(_ done: @escaping @MainActor (Bool) -> Void) {
+        if authorized { return done(true) }
+        store.requestFullAccessToEvents { [weak self] granted, _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if granted { self?.authorized = true }
+                    done(granted)
+                }
+            }
+        }
+    }
+
+    /// Calendars that take new events: [{id, title, account, default}].
+    func writableCalendars() -> [[String: Any]] {
+        let fallback = store.defaultCalendarForNewEvents?.calendarIdentifier
+        return store.calendars(for: .event).filter { $0.allowsContentModifications }
+            .sorted { ($0.source.title, $0.title) < ($1.source.title, $1.title) }
+            .map { ["id": $0.calendarIdentifier, "title": $0.title, "account": $0.source.title,
+                    "default": $0.calendarIdentifier == fallback] }
+    }
+
+    /// Creates the event; returns the calendar's name.
+    func addEvent(title: String, notes: String, start: Date, allDay: Bool, minutes: Int,
+                  calendarID: String?) throws -> String {
+        let event = EKEvent(eventStore: store)
+        event.title = title
+        event.notes = notes.isEmpty ? nil : notes
+        event.isAllDay = allDay
+        event.startDate = start
+        event.endDate = allDay ? start : start.addingTimeInterval(TimeInterval(max(5, minutes) * 60))
+        guard let calendar = calendarID.flatMap({ store.calendar(withIdentifier: $0) })
+                ?? store.defaultCalendarForNewEvents else {
+            throw NSError(domain: "ata", code: 1, userInfo: [NSLocalizedDescriptionKey: "sem calendário para escrever"])
+        }
+        event.calendar = calendar
+        try store.save(event, span: .thisEvent, commit: true)
+        return calendar.title
+    }
+
     private func check() {
         store.refreshSourcesIfNecessary()  // pick up accounts added after launch (e.g. Google in Internet Accounts)
         let now = Date()

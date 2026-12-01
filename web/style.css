@@ -218,3 +218,19 @@ input[type=checkbox] { width: 16px; height: 16px; margin-top: 2px; accent-color:
 .action .fields { display: grid; grid-template-columns: 1fr 160px; gap: 10px; }
 .action textarea { min-height: 0; }
 .action.saved { flex-direction: row; align-items: center; border-color: var(--line); }
+
+/* commitments: open to edit */
+.c-open { all: unset; cursor: pointer; display: block; }
+.c-open:hover { color: var(--accent); }
+.c-open:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+.item.done .c-open { text-decoration: line-through; color: var(--muted); }
+.c-details { font-size: 13px; color: var(--muted); white-space: pre-wrap; margin-top: 2px; }
+.c-editor { margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); display: flex; flex-direction: column; gap: 12px; }
+.c-editor[hidden] { display: none; }
+.c-form { display: flex; flex-direction: column; gap: 8px; }
+.c-form label { display: flex; flex-direction: column; gap: 2px; }
+.c-grid { display: grid; grid-template-columns: 1fr 170px; gap: 10px; }
+.c-cal { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.c-cal select { max-width: 260px; }
+.btn.link.danger { color: var(--danger); }
+input[type=time] { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 10px; outline: none; }

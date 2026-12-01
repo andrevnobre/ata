@@ -115,6 +115,7 @@ function actionCard(a, key) {
     return `<div class="action card" data-key="${key}"><b>Registar compromisso?</b>
       <div class="fields">${field("quem", "Quem", a.quem)}${field("ate", "Até", a.ate === "null" ? "" : a.ate, 'placeholder="AAAA-MM-DD"')}</div>
       <label><span class="muted small">O quê</span><textarea name="o_que" rows="2">${esc(a.o_que)}</textarea></label>
+      <label><span class="muted small">Detalhes</span><textarea name="detalhes" rows="3">${esc(a.detalhes || "")}</textarea></label>
       <div class="row"><span class="spacer"></span><button class="btn primary" data-act="compromisso">Registar</button></div></div>`;
   }
   return `<div class="action card" data-key="${key}"><b>Guardar nas notas da pessoa?</b>
@@ -466,7 +467,7 @@ const views = {
         const done = busy(b, "A registar…");
         try {
           if (b.dataset.act === "compromisso") {
-            await api("commitments/add", { who: val("quem"), what: val("o_que"), due: val("ate") || null });
+            await api("commitments/add", { who: val("quem"), what: val("o_que"), due: val("ate") || null, details: val("detalhes") });
             chat.saved[key] = "Registado em Compromissos";
           } else {
             const r = await api("notes/append", { pessoa: val("pessoa"), texto: val("texto") });
@@ -549,20 +550,120 @@ function meetingList(ms) {
     </div></div>`).join("")}</div>`;
 }
 
+const commitmentIndex = new Map();  // id -> commitment, for the editor
+
 function commitmentList(cs, { showWho = true } = {}) {
   if (!cs.length) return `<p class="muted small">Nenhum.</p>`;
+  cs.forEach((c) => commitmentIndex.set(c.id, c));
   return `<div class="list">${cs.map((c) => `
-    <label class="item ${c.done ? "done" : ""}">
-      <input type="checkbox" data-cid="${c.id}" ${c.done ? "checked" : ""}>
-      <span class="body"><span class="what">${showWho ? `<b>${esc(c.who)}</b>: ` : ""}${esc(c.what)}</span>
+    <div class="item c-item ${c.done ? "done" : ""}" data-item="${c.id}">
+      <input type="checkbox" data-cid="${c.id}" ${c.done ? "checked" : ""} aria-label="Feito">
+      <div class="body">
+        <button class="c-open what" data-edit="${c.id}" title="Editar, detalhes, calendário">${showWho ? `<b>${esc(c.who)}</b>: ` : ""}${esc(c.what)}</button>
+        ${c.details ? `<div class="c-details">${esc(c.details.length > 160 ? c.details.slice(0, 160) + "…" : c.details)}</div>` : ""}
         <div class="meta">
           ${c.due ? `<span class="chip ${c.overdue ? "danger" : ""}">${c.overdue ? "atrasado · " : "até "}${fmtDate(c.due)}</span>` : ""}
+          ${c.calendar ? `<span class="chip accent" title="No calendário">📅 ${esc(c.calendar)}</span>` : ""}
           ${c.stem ? `<a href="#/reuniao/${encodeURIComponent(c.stem)}">${fmtDate(c.date)}</a>` : `<span>adicionado à mão</span>`}
-        </div></span>
-    </label>`).join("")}</div>`;
+        </div>
+        <div class="c-editor" hidden></div>
+      </div>
+    </div>`).join("")}</div>`;
+}
+
+const hasBridge = () => !!window.webkit?.messageHandlers?.ata;
+const bridge = (msg) => window.webkit.messageHandlers.ata.postMessage(msg);
+const pref = (k, v) => { try { return v === undefined ? localStorage.getItem(k) : localStorage.setItem(k, v); } catch { return null; } };
+
+function commitmentEditor(c) {
+  const today = new Date().toISOString().slice(0, 10);
+  return `<form class="c-form">
+    <div class="c-grid">
+      <label><span class="muted small">Quem</span><input type="text" name="who" value="${esc(c.who)}" list="people-list" required></label>
+      <label><span class="muted small">Até</span><input type="date" name="due" value="${esc(c.due || "")}"></label>
+    </div>
+    <label><span class="muted small">O quê</span><input type="text" name="what" value="${esc(c.what)}" required></label>
+    <label><span class="muted small">Descrição</span><textarea name="details" rows="4" placeholder="Contexto, ligações, próximos passos…">${esc(c.details)}</textarea></label>
+    <div class="row"><button type="button" class="btn link danger" data-do="delete">Apagar</button><span class="spacer"></span>
+      <button type="button" class="btn" data-do="cancel">Cancelar</button><button class="btn primary">Guardar</button></div>
+  </form>
+  <div class="c-cal">
+    <div class="small"><b>Pôr no calendário</b> <span class="muted">${c.calendar ? `já lá está: ${esc(c.calendar)}` : "um bloco para tratar disto"}</span></div>
+    <div class="row">
+      <input type="date" name="cdate" value="${esc(c.due || today)}">
+      <input type="time" name="ctime" value="${esc(pref("ata.calTime") || "09:00")}" title="Vazio = dia inteiro">
+      <select name="cmin">${[15, 30, 45, 60, 90, 120].map((m) => `<option value="${m}" ${String(m) === (pref("ata.calMin") || "30") ? "selected" : ""}>${m} min</option>`).join("")}</select>
+      ${hasBridge() ? `<select name="ccal"><option>…</option></select>` : ""}
+      <button type="button" class="btn" data-do="calendar">${hasBridge() ? "Adicionar" : "Descarregar .ics"}</button>
+    </div>
+  </div>`;
+}
+
+async function openEditor(item, c) {
+  const box = $(".c-editor", item);
+  if (!box.hidden) { box.hidden = true; return; }
+  app.querySelectorAll(".c-editor").forEach((e) => (e.hidden = true));
+  box.innerHTML = commitmentEditor(c);
+  box.hidden = false;
+  if (!$("#people-list")) document.body.insertAdjacentHTML("beforeend", `<datalist id="people-list"></datalist>`);
+  if (!$("#people-list").children.length) api("people").then((ps) => {
+    $("#people-list").innerHTML = [state.owner, ...ps.map((p) => p.nome)].filter(Boolean).map((n) => `<option value="${esc(n)}">`).join("");
+  });
+  $("[name=what]", box).focus();
+  if (hasBridge()) {
+    bridge({ action: "calendars" }).then((cals) => {
+      const last = pref("ata.calendar");
+      $("[name=ccal]", box).innerHTML = cals.map((k) => `<option value="${esc(k.id)}" ${(last ? k.id === last : k.default) ? "selected" : ""}>${esc(k.title)} · ${esc(k.account)}</option>`).join("");
+    }).catch((e) => toast(String(e.message || e), true));
+  }
+  const form = $(".c-form", box), val = (n) => $(`[name=${n}]`, box).value.trim();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api("commitments/edit", { id: c.id, who: val("who"), what: val("what"), due: val("due") || null, details: $("[name=details]", box).value });
+      toast("Guardado");
+      route();
+    } catch (err) { toast(err.message, true); }
+  };
+  box.onclick = async (e) => {
+    const act = e.target.closest("[data-do]")?.dataset.do;
+    if (act === "cancel") box.hidden = true;
+    if (act === "delete") {
+      if (!confirm(`Apagar “${c.what}”?`)) return;
+      try { await api("commitments/delete", { id: c.id }); toast("Apagado"); route(); } catch (err) { toast(err.message, true); }
+    }
+    if (act === "calendar") {
+      const date = val("cdate"), time = val("ctime"), minutes = Number(val("cmin"));
+      if (!date) return toast("Falta a data", true);
+      pref("ata.calTime", time); pref("ata.calMin", String(minutes));
+      const start = time ? `${date}T${time}` : date;
+      const title = "✅ " + (isOwner(c.who, state.owner) ? c.what : `${c.who}: ${c.what}`);
+      const notes = [c.details, c.stem ? `Combinado na reunião de ${c.date}.` : "", "Compromisso registado no Ata."].filter(Boolean).join("\n\n");
+      const when = `${fmtDate(date)}${time ? " " + time : ""}`;
+      const done = busy(e.target.closest("button"), "A adicionar…");
+      try {
+        if (hasBridge()) {
+          const cal = val("ccal");
+          pref("ata.calendar", cal);
+          const name = await bridge({ action: "addEvent", title, notes, start, minutes, calendar: cal });
+          await api("commitments/calendar", { id: c.id, label: `${when} · ${name}` });
+          toast(`Adicionado ao calendário ${name}`);
+        } else {
+          location.href = `/ics?id=${c.id}&start=${encodeURIComponent(start)}&min=${minutes}`;
+          await api("commitments/calendar", { id: c.id, label: `${when} (.ics)` });
+          toast("Abre o .ics descarregado para o pôr no calendário");
+        }
+        route();
+      } catch (err) { done(); toast(String(err.message || err), true); }
+    }
+  };
 }
 
 function bindCommitments(rerender, all) {
+  app.querySelectorAll("[data-edit]").forEach((b) => b.onclick = () => {
+    const c = commitmentIndex.get(b.dataset.edit);
+    if (c) openEditor(b.closest(".c-item"), c);
+  });
   app.querySelectorAll("[data-cid]").forEach((box) => box.onchange = async () => {
     box.disabled = true;
     try {
@@ -570,7 +671,9 @@ function bindCommitments(rerender, all) {
       box.closest(".item").classList.toggle("done", box.checked);
       const c = all?.find((x) => x.id === box.dataset.cid);
       if (c) { c.done = box.checked; c.overdue = c.overdue && !c.done; c.id = r.id; }
+      commitmentIndex.set(r.id, { ...(commitmentIndex.get(box.dataset.cid) || {}), id: r.id, done: box.checked });
       box.dataset.cid = r.id;
+      box.closest(".c-item").querySelector("[data-edit]").dataset.edit = r.id;
       if (rerender) setTimeout(rerender, 400);
     } catch (e) { box.checked = !box.checked; toast(e.message, true); }
     box.disabled = false;

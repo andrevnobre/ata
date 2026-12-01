@@ -85,20 +85,94 @@ def line_id(line):
     return hashlib.sha1(line.encode()).hexdigest()[:12]
 
 
+CALENDAR_MARK = "📅 "
+
+
 def commitments():
     if not ata.COMMITMENTS.exists():
         return []
     today = f"{dt.date.today():%Y-%m-%d}"
     out = []
-    for line in ata.COMMITMENTS.read_text().splitlines():
+    for line, details in ata.commitment_blocks(ata.COMMITMENTS.read_text().splitlines()):
         m = COMMITMENT.match(line)
         if not m:
             continue
         done, who, what, due, stem, label = m.groups()
+        body = [d.strip() for d in details]
         out.append({"id": line_id(line), "done": done != " ", "who": who.strip(), "what": what.strip(),
                     "due": due, "overdue": bool(due and done == " " and due < today),
-                    "stem": stem, "date": label or (stem or "")[:10]})
+                    "stem": stem, "date": label or (stem or "")[:10],
+                    "details": "\n".join(d for d in body if not d.startswith(CALENDAR_MARK)),
+                    "calendar": next((d[len(CALENDAR_MARK):] for d in body if d.startswith(CALENDAR_MARK)), None)})
     return out
+
+
+def _find_block(blocks, cid):
+    for i, (line, _) in enumerate(blocks):
+        if COMMITMENT.match(line) and line_id(line) == cid:
+            return i
+    raise KeyError("compromisso não encontrado (o ficheiro mudou?)")
+
+
+def _write_blocks(blocks):
+    ata.COMMITMENTS.write_text("\n".join(l for b in blocks for l in [b[0], *b[1]]) + "\n")
+
+
+def edit_commitment(cid, who, what, due, details):
+    """Rewrite one commitment: who/what/deadline on its line, the description as the
+    indented lines under it. Its tick, meeting link and calendar mark stay."""
+    who, what = who.strip(), " ".join(what.split())
+    if not who or not what:
+        raise ValueError("falta quem ou o quê")
+    if due and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
+        raise ValueError("prazo deve ser AAAA-MM-DD")
+    with LOCK:
+        blocks = ata.commitment_blocks(ata.COMMITMENTS.read_text().splitlines())
+        i = _find_block(blocks, cid)
+        line, old = blocks[i]
+        done, _, _, _, stem, label = COMMITMENT.match(line).groups()
+        line = (f"- [{done}] **{who}**: {what}" + (f" · até {due}" if due else "")
+                + (f" · {ata.meeting_link(stem, label)}" if stem else ""))
+        keep = [d for d in old if d.strip().startswith(CALENDAR_MARK)]
+        text = [f"  {l.rstrip()}" if l.strip() else "  " for l in (details or "").strip().splitlines()]
+        blocks[i] = [line, [l for l in text if l.strip()] + keep]
+        _write_blocks(blocks)
+        return line_id(line)
+
+
+def delete_commitment(cid):
+    with LOCK:
+        blocks = ata.commitment_blocks(ata.COMMITMENTS.read_text().splitlines())
+        del blocks[_find_block(blocks, cid)]
+        _write_blocks(blocks)
+
+
+def mark_calendar(cid, label):
+    with LOCK:
+        blocks = ata.commitment_blocks(ata.COMMITMENTS.read_text().splitlines())
+        i = _find_block(blocks, cid)
+        details = [d for d in blocks[i][1] if not d.strip().startswith(CALENDAR_MARK)]
+        blocks[i][1] = details + [f"  {CALENDAR_MARK}{' '.join(str(label).split())}"]
+        _write_blocks(blocks)
+
+
+def commitment_ics(cid, start, minutes):
+    """An .ics for browsers (the app's window adds to the calendar directly)."""
+    c = next((c for c in commitments() if c["id"] == cid), None)
+    if c is None:
+        raise KeyError("compromisso não encontrado")
+    esc_ics = lambda t: t.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+    if "T" in start:
+        begin = dt.datetime.fromisoformat(start)
+        when = (f"DTSTART:{begin:%Y%m%dT%H%M%S}\r\n"
+                f"DTEND:{begin + dt.timedelta(minutes=int(minutes or 30)):%Y%m%dT%H%M%S}")
+    else:
+        day = dt.date.fromisoformat(start)
+        when = f"DTSTART;VALUE=DATE:{day:%Y%m%d}\r\nDTEND;VALUE=DATE:{day + dt.timedelta(days=1):%Y%m%d}"
+    return ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//ata//PT\r\nBEGIN:VEVENT\r\n"
+            f"UID:{cid}-{dt.datetime.now():%Y%m%d%H%M%S}@ata\r\nDTSTAMP:{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}\r\n"
+            f"{when}\r\nSUMMARY:{esc_ics('✅ ' + c['what'])}\r\nDESCRIPTION:{esc_ics(c['details'])}\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n").encode()
 
 
 def timeline(text):
@@ -189,8 +263,8 @@ def toggle_commitment(cid):
     raise KeyError("compromisso não encontrado (o ficheiro mudou?)")
 
 
-def add_commitment(who, what, due):
-    who, what = who.strip(), what.strip().replace("\n", " ")
+def add_commitment(who, what, due, details=""):
+    who, what = who.strip(), " ".join(what.split())
     if not who or not what:
         raise ValueError("falta quem ou o quê")
     if due and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
@@ -198,7 +272,9 @@ def add_commitment(who, what, due):
     with LOCK:
         text = ata.COMMITMENTS.read_text() if ata.COMMITMENTS.exists() else ata.COMMITMENTS_HEADER
         line = f"- [ ] **{who}**: {what}" + (f" · até {due}" if due else "")
-        ata.COMMITMENTS.write_text(text.rstrip("\n") + "\n" + line + "\n")
+        extra = "".join(f"  {l.rstrip()}\n" for l in (details or "").strip().splitlines() if l.strip())
+        ata.COMMITMENTS.write_text(text.rstrip("\n") + "\n" + line + "\n" + extra)
+        return line_id(line)
 
 
 def save_person(slug, data):
@@ -247,12 +323,12 @@ ACTIONS_HINT = """
 (Não podes editar ficheiros. Quando fizer sentido registar algo, propõe-no no fim da resposta,
 um bloco por ação, e o utilizador regista-o com um botão:
 ```ata-compromisso
-{{"quem": "{owner}", "o_que": "uma frase curta e concreta", "ate": "AAAA-MM-DD ou null"}}
+{{"quem": "{owner}", "o_que": "uma frase curta e concreta", "ate": "AAAA-MM-DD ou null", "detalhes": "contexto, ligações, passos (opcional)"}}
 ```
 ```ata-nota
 {{"pessoa": "Nome", "texto": "o que vale a pena lembrar sobre a pessoa, em poucas linhas"}}
 ```
-Compromissos são uma frase (verbo + o quê); os detalhes ficam na resposta ou numa nota.
+Compromissos são uma frase (verbo + o quê); o contexto vai em "detalhes".
 Hoje é {today}. Não digas que registaste nada: só propões.)"""
 
 
@@ -366,6 +442,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self.get_api(path[5:], q))
             if path.startswith("/audio/"):
                 return self.send_audio(path[7:])
+            if path == "/ics":  # ?id=&start=&min=
+                g = lambda k: (q.get(k) or [""])[0]
+                return self._send(200, commitment_ics(g("id"), g("start"), g("min")), "text/calendar; charset=utf-8",
+                                  {"Content-Disposition": 'attachment; filename="compromisso.ics"'})
             return self.send_static(path)
         except KeyError as e:
             return self._error(404, e.args[0] if e.args else "não encontrado")
@@ -538,8 +618,18 @@ class Handler(BaseHTTPRequestHandler):
             raise KeyError("rota desconhecida")
         if route == "commitments/toggle":
             return {"id": toggle_commitment(body.get("id", ""))}
+        if route == "commitments/edit":
+            return {"id": edit_commitment(body.get("id", ""), body.get("who", ""), body.get("what", ""),
+                                          body.get("due") or None, body.get("details", ""))}
+        if route == "commitments/delete":
+            delete_commitment(body.get("id", ""))
+            return {"ok": True}
+        if route == "commitments/calendar":
+            mark_calendar(body.get("id", ""), body.get("label", ""))
+            return {"ok": True}
         if route == "commitments/add":
-            return add_commitment(body.get("who", ""), body.get("what", ""), body.get("due") or None)
+            return {"id": add_commitment(body.get("who", ""), body.get("what", ""), body.get("due") or None,
+                                         body.get("details", ""))}
         if route.startswith("person/"):
             return save_person(route[7:], body)
         if route == "people/add":

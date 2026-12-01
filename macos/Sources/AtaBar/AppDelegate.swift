@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         detector.start()
 
         calendar.onUpcoming = { [weak self] meeting in self?.upcoming(meeting) }
+        brainWindow.calendar = calendar
         if calendarEnabled { calendar.start() }
 
         let missing = Pipeline.missingDependencies()

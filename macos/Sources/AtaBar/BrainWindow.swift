@@ -7,7 +7,9 @@ import AppKit
 import WebKit
 
 @MainActor
-final class BrainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+final class BrainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandlerWithReply {
+    /// For the page's "add to calendar" (window.webkit.messageHandlers.ata).
+    var calendar: CalendarWatcher?
     private var window: NSWindow?
     private var webView: WKWebView?
     private var server: Process?
@@ -94,6 +96,7 @@ final class BrainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUID
     private func makeWindow() -> NSWindow {
         let config = WKWebViewConfiguration()
         config.mediaTypesRequiringUserActionForPlayback = []
+        config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "ata")
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
@@ -169,6 +172,48 @@ final class BrainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUID
         alert.addButton(withTitle: "OK")
         alert.addButton(withTitle: "Cancelar")
         completionHandler(alert.runModal() == .alertFirstButtonReturn)
+    }
+
+    // MARK: Bridge for the page
+
+    /// {action: "calendars"} → [{id, title, account, default}]
+    /// {action: "addEvent", title, notes, start: "2026-12-03" | "2026-12-03T10:00", minutes, calendar}
+    ///   → name of the calendar it went into
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+        let origin = message.frameInfo.securityOrigin
+        guard origin.host == baseURL?.host, origin.port == baseURL?.port ?? 0,
+              let body = message.body as? [String: Any], let calendar else {
+            return replyHandler(nil, "pedido recusado")
+        }
+        calendar.ensureAccess { granted in
+            guard granted else {
+                return replyHandler(nil, "Sem acesso ao calendário: Definições do Sistema → Privacidade → Calendários → Ata")
+            }
+            switch body["action"] as? String {
+            case "calendars":
+                replyHandler(calendar.writableCalendars(), nil)
+            case "addEvent":
+                let start = body["start"] as? String ?? ""
+                let allDay = !start.contains("T")
+                let parser = DateFormatter()
+                parser.locale = Locale(identifier: "en_US_POSIX")
+                parser.timeZone = .current
+                parser.dateFormat = allDay ? "yyyy-MM-dd" : "yyyy-MM-dd'T'HH:mm"
+                guard let date = parser.date(from: start) else { return replyHandler(nil, "data inválida") }
+                do {
+                    let name = try calendar.addEvent(title: body["title"] as? String ?? "Compromisso",
+                                                     notes: body["notes"] as? String ?? "", start: date,
+                                                     allDay: allDay, minutes: body["minutes"] as? Int ?? 30,
+                                                     calendarID: body["calendar"] as? String)
+                    replyHandler(name, nil)
+                } catch {
+                    replyHandler(nil, error.localizedDescription)
+                }
+            default:
+                replyHandler(nil, "ação desconhecida")
+            }
+        }
     }
 
     /// The server died (e.g. the Mac slept for long): restart it and reload.
