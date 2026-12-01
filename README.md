@@ -62,8 +62,8 @@ Plain Markdown, so it works with Obsidian, VS Code, git, or just Claude Code:
 └── decisoes.md          decisions, newest first
 ```
 
-Every automatic entry links back to its meeting, and ata never touches the "Notas" section of a
-person's page. Add other spellings of a name to `aliases` so future meetings land on the same page.
+Every automatic entry links back to its meeting, and ata never rewrites the "Notas" section of a
+person's page (it only appends a dated line when you confirm one proposed in *Perguntar*). Add other spellings of a name to `aliases` so future meetings land on the same page.
 `ata refresh <note>` summarizes a meeting again (say, after you named a "Pessoa 2" in the
 transcript) and replaces that meeting's entries instead of duplicating them; commitments you
 already ticked stay ticked.
@@ -215,6 +215,9 @@ Slack works the same way, through the Slack connector of that Claude account (cl
 Settings → Connectors): add `ATA_SLACK=1` to `~/.config/ata/env`. Briefings then get a "No Slack"
 section (requests, blockers, unanswered questions from the last two weeks) and *Perguntar* can
 search channels and DMs. Read tools only: ata never lets Claude send, schedule, draft or react.
+*Perguntar* is a conversation (replies resume the same Claude session) and can't edit files: when
+something is worth recording, Claude proposes a commitment or a note on a person, shown as an
+editable card with a button, so every write is yours and in the format ata reads.
 Likewise `ATA_GOOGLE=1` lets *Perguntar* open Google Drive / Docs files (say, a doc linked in a
 Slack message), read only.
 

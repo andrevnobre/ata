@@ -14,8 +14,8 @@ para fazer perguntas sobre o conteúdo.
     automaticamente; pode haver trocas pontuais). "Outros" = não foi possível separar.
     É reconhecimento automático de fala, por isso pode haver erros em nomes próprios e termos técnicos.
 - `pessoas/<nome>.md`: uma página por pessoa. Frontmatter `nome`, `papel`, `aliases`
-  (outras grafias do nome), `email` (liga aos convites do calendário), `ultima_reuniao`. A secção "Notas" é escrita à mão e o `ata` nunca
-  lhe mexe; a "Linha do tempo" tem uma entrada por reunião (a mais recente primeiro) com o que
+  (outras grafias do nome), `email` (liga aos convites do calendário), `ultima_reuniao`. A secção "Notas" é escrita à mão (o `ata` só lhe
+  acrescenta linhas datadas quando o utilizador confirma no Perguntar); a "Linha do tempo" tem uma entrada por reunião (a mais recente primeiro) com o que
   vale a pena lembrar sobre a pessoa.
 - `pessoas/anexos/<nome>/`: documentos sobre a pessoa (notas antigas de 1:1, avaliações, planos
   de carreira), muitas vezes de antes do `ata`. Dos .docx/.pdf/.rtf há um `<ficheiro>.txt` ao

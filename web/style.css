@@ -213,3 +213,8 @@ input[type=checkbox] { width: 16px; height: 16px; margin-top: 2px; accent-color:
   background: var(--accent-soft); border-radius: 12px 12px 4px 12px;
 }
 .turn .a.error { color: var(--danger); background: var(--danger-soft); border-color: transparent; }
+.action { display: flex; flex-direction: column; gap: 8px; border-color: var(--accent); }
+.action label { display: flex; flex-direction: column; gap: 2px; }
+.action .fields { display: grid; grid-template-columns: 1fr 160px; gap: 10px; }
+.action textarea { min-height: 0; }
+.action.saved { flex-direction: row; align-items: center; border-color: var(--line); }

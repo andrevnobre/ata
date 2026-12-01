@@ -239,6 +239,43 @@ def add_person(name):
     return path.stem
 
 
+# "Perguntar" can't edit files. When something is worth recording, Claude proposes it
+# in a block the page turns into an editable card with a "Registar" button, so every
+# write is the user's and lands in the format ata reads.
+ACTIONS_HINT = """
+
+(Não podes editar ficheiros. Quando fizer sentido registar algo, propõe-no no fim da resposta,
+um bloco por ação, e o utilizador regista-o com um botão:
+```ata-compromisso
+{{"quem": "{owner}", "o_que": "uma frase curta e concreta", "ate": "AAAA-MM-DD ou null"}}
+```
+```ata-nota
+{{"pessoa": "Nome", "texto": "o que vale a pena lembrar sobre a pessoa, em poucas linhas"}}
+```
+Compromissos são uma frase (verbo + o quê); os detalhes ficam na resposta ou numa nota.
+Hoje é {today}. Não digas que registaste nada: só propões.)"""
+
+
+def append_note(name, note):
+    """Add a dated line to a person's "Notas" (creating the person if needed)."""
+    name, note = name.strip(), " ".join(note.split())
+    if not name or not note:
+        raise ValueError("falta a pessoa ou o texto")
+    p = ata.find_person(name, ata.people())
+    slug = p["path"].stem if p else add_person(name)
+    p = find_slug(slug)
+    with LOCK:
+        text = p["path"].read_text()
+        head, sep, rest = text.partition("## Notas")
+        if not sep:
+            raise ValueError("a página da pessoa não tem secção Notas")
+        notes, tsep, tail = rest.partition(ata.TIMELINE)
+        notes = notes.strip()
+        notes = (notes + "\n" if notes else "") + f"- {dt.date.today():%Y-%m-%d}: {note}"
+        p["path"].write_text(head + sep + "\n\n" + notes + "\n\n" + (tsep + tail if tsep else ""))
+    return slug
+
+
 def ask(question, session=None):
     """One turn of a conversation with Claude over the second brain. The first turn
     starts a Claude Code session with a known id; follow-ups resume it, so Claude
@@ -256,6 +293,7 @@ def ask(question, session=None):
     else:
         session = str(uuid.uuid4())
         cmd[2:2] = ["--session-id", session]
+        question += ACTIONS_HINT.format(owner=ata.OWNER or "o utilizador", today=dt.date.today().isoformat())
         question += ("\n\n(Documentos sobre cada pessoa — notas antigas, avaliações — estão em "
                      "pessoas/anexos/<pessoa>/; dos .docx/.pdf lê o .txt ao lado.)")
         if ata.ATLASSIAN:
@@ -527,6 +565,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise KeyError("reunião não encontrada")
             run_ata("refresh", str(note))
             return {"ok": True}
+        if route == "notes/append":
+            return {"slug": append_note(body.get("pessoa", ""), body.get("texto", ""))}
         if route == "ask":
             return ask(body.get("question", ""), body.get("session") or None)
         raise KeyError("rota desconhecida")

@@ -95,7 +95,33 @@ function busy(btn, label) {
 
 let state = { owner: "" };
 // the "Perguntar" conversation survives moving around the window (not a reload)
-let chat = { session: null, turns: [], draft: "" };
+let chat = { session: null, turns: [], draft: "", saved: {} };
+
+// Claude proposes things to record as ```ata-compromisso {json}``` / ```ata-nota {json}``` blocks
+function splitActions(answer) {
+  const actions = [];
+  const text = answer.replace(/```ata-(compromisso|nota)\s*\n([\s\S]*?)```/g, (_, kind, body) => {
+    try { actions.push({ kind, ...JSON.parse(body) }); } catch { /* malformed: drop it */ }
+    return "";
+  }).trim();
+  return { text, actions };
+}
+
+function actionCard(a, key) {
+  if (chat.saved[key]) return `<div class="action card saved" data-key="${key}"><span class="chip ok">✓</span> ${chat.saved[key]}</div>`;
+  const field = (name, label, value, attrs = "") =>
+    `<label><span class="muted small">${label}</span><input type="text" name="${name}" value="${esc(value ?? "")}" ${attrs}></label>`;
+  if (a.kind === "compromisso") {
+    return `<div class="action card" data-key="${key}"><b>Registar compromisso?</b>
+      <div class="fields">${field("quem", "Quem", a.quem)}${field("ate", "Até", a.ate === "null" ? "" : a.ate, 'placeholder="AAAA-MM-DD"')}</div>
+      <label><span class="muted small">O quê</span><textarea name="o_que" rows="2">${esc(a.o_que)}</textarea></label>
+      <div class="row"><span class="spacer"></span><button class="btn primary" data-act="compromisso">Registar</button></div></div>`;
+  }
+  return `<div class="action card" data-key="${key}"><b>Guardar nas notas da pessoa?</b>
+    <div class="fields">${field("pessoa", "Pessoa", a.pessoa)}</div>
+    <label><span class="muted small">Nota</span><textarea name="texto" rows="3">${esc(a.texto)}</textarea></label>
+    <div class="row"><span class="spacer"></span><button class="btn primary" data-act="nota">Guardar</button></div></div>`;
+}
 window.addEventListener("dragover", (ev) => ev.preventDefault());
 window.addEventListener("drop", (ev) => ev.preventDefault());
 
@@ -417,7 +443,8 @@ const views = {
       <div class="turn">
         <div class="q">${esc(t.q)}</div>
         ${t.a === null ? `<div class="card a muted"><span class="spinner"></span>A pensar…</div>`
-          : t.error ? `<div class="card a error">${esc(t.error)}</div>` : `<div class="card a">${md(t.a)}</div>`}
+          : t.error ? `<div class="card a error">${esc(t.error)}</div>` : `<div class="card a">${md(splitActions(t.a).text)}</div>`}
+        ${t.a ? splitActions(t.a).actions.map((a, i) => actionCard(a, chat.turns.indexOf(t) + ":" + i)).join("") : ""}
       </div>`;
     const render = () => {
       const started = chat.turns.length > 0, waiting = chat.turns.some((t) => t.a === null);
@@ -432,10 +459,27 @@ const views = {
             <button class="btn primary" ${waiting ? "disabled" : ""}>${started ? "Enviar" : "Perguntar"}</button></div>
         </form></div>`;
       const form = $("#ask"), q = $("#q");
+      $("#thread").onclick = async (ev) => {
+        const b = ev.target.closest("button[data-act]");
+        if (!b) return;
+        const card = b.closest(".action"), key = card.dataset.key, val = (n) => $(`[name=${n}]`, card).value.trim();
+        const done = busy(b, "A registar…");
+        try {
+          if (b.dataset.act === "compromisso") {
+            await api("commitments/add", { who: val("quem"), what: val("o_que"), due: val("ate") || null });
+            chat.saved[key] = "Registado em Compromissos";
+          } else {
+            const r = await api("notes/append", { pessoa: val("pessoa"), texto: val("texto") });
+            chat.saved[key] = `Registado nas notas de <a href="#/pessoa/${encodeURIComponent(r.slug)}">${esc(val("pessoa"))}</a>`;
+          }
+          card.classList.add("saved");
+          card.innerHTML = `<span class="chip ok">✓</span> ${chat.saved[key]}`;
+        } catch (e) { done(); toast(e.message, true); }
+      };
       q.focus();
       q.oninput = () => (chat.draft = q.value);
       q.onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) form.requestSubmit(); };
-      if ($("#new")) $("#new").onclick = () => { chat = { session: null, turns: [], draft: "" }; render(); };
+      if ($("#new")) $("#new").onclick = () => { chat = { session: null, turns: [], draft: "", saved: {} }; render(); };
       form.onsubmit = async (e) => {
         e.preventDefault();
         const text = q.value.trim();
