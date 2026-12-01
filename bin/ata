@@ -732,12 +732,13 @@ ATLASSIAN_READ_TOOLS = [
     "getJiraIssueRemoteIssueLinks", "getJiraProjectIssueTypesMetadata",
     "getConfluencePage", "searchConfluenceUsingCql", "getConfluenceSpaces",
     "getPagesInConfluenceSpace", "getConfluencePageDescendants",
-    "getConfluencePageFooterComments", "getConfluencePageInlineComments",
+    "getConfluencePageFooterComments", "getConfluencePageInlineComments", "getConfluenceCommentChildren",
+    "getTeamworkGraphContext", "getTeamworkGraphObject",
 ]
 # Server names as Claude Code sees them: `claude mcp add … atlassian` → "atlassian"; a claude.ai
 # connector → "claude_ai_" + its name with spaces as underscores ("Atlassian MCP" →
 # "claude_ai_Atlassian_MCP"). ATA_ATLASSIAN_SERVER adds another name if yours differs.
-ATLASSIAN_SERVERS = ["atlassian", "claude_ai_Atlassian", "claude_ai_Atlassian_MCP"] + (
+ATLASSIAN_SERVERS = ["atlassian", "claude_ai_Atlassian", "claude_ai_Atlassian_MCP", "claude_ai_Atlassian_Rovo"] + (
     [os.environ["ATA_ATLASSIAN_SERVER"]] if os.environ.get("ATA_ATLASSIAN_SERVER") else [])
 
 ATLASSIAN_BRIEFING = """
@@ -769,7 +770,8 @@ def claude_cmd(*tools):
     """`claude -p` with the given tools allowed, plus Atlassian's read tools when enabled."""
     allowed = list(tools)
     if ATLASSIAN:
-        allowed += [f"mcp__{server}__{tool}" for server in ATLASSIAN_SERVERS for tool in ATLASSIAN_READ_TOOLS]
+        # In `claude -p`, MCP tools are loaded on demand through ToolSearch.
+        allowed += ["ToolSearch"] + [f"mcp__{server}__{tool}" for server in ATLASSIAN_SERVERS for tool in ATLASSIAN_READ_TOOLS]
     return ["claude", "-p", "--model", "sonnet"] + (["--allowedTools", *allowed] if allowed else [])
 
 
