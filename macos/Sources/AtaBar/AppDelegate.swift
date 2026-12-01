@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.autosaveName = "AtaStatusItem"  // remembers the position after ⌘-dragging it
         statusItem.menu = menu
         menu.delegate = self
         menu.autoenablesItems = false
