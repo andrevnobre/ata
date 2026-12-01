@@ -58,6 +58,7 @@ Plain Markdown, so it works with Obsidian, VS Code, git, or just Claude Code:
 ├── reunioes/            one note per meeting (+ audio/ with the .m4a files)
 ├── pessoas/<nome>.md    one page per person: your own notes + a timeline of every meeting with them
 ├── pessoas/anexos/<nome>/   documents about a person (old 1:1 notes, reviews…) + their extracted text
+├── times/<nome>.md      a team: members, Jira projects, Confluence spaces, Slack channels, notes
 ├── compromissos.md      who committed to what and by when; tick [x] when done
 └── decisoes.md          decisions, newest first
 ```
@@ -67,6 +68,18 @@ person's page (it only appends a dated line when you confirm one proposed in *Pe
 `ata refresh <note>` summarizes a meeting again (say, after you named a "Pessoa 2" in the
 transcript) and replaces that meeting's entries instead of duplicating them; commitments you
 already ticked stay ticked.
+
+**Commitments** can be opened in the window to edit them, add a description (kept as indented
+lines under the item) or put them in your calendar as a time block: the window writes the event
+straight into any calendar the Mac knows (Google included, if it's in Internet Accounts); a plain
+browser gets an `.ics`. Re-summarizing a meeting keeps edited, ticked and detailed items as they are.
+
+**Teams:** create one in *Times*, add its members and where it works (Jira project keys, Confluence
+spaces, Slack channels). A meeting belongs to a team when its title names it or when the team's
+members are most of the people in it (a 1:1 with a member counts), so nothing needs tagging. The team
+page gathers its meetings, open commitments and decisions; *Ponto de situação* (or
+`ata briefing --time "Checkout"`) has Claude write where the team stands, reading the team's Jira
+projects, Confluence spaces and Slack channels when those are enabled.
 
 **Bringing your history in:** drop documents on a person's page in the window (or
 `ata anexar "Marta" notas-1on1.docx avaliacao-2025.pdf`): old 1:1 notes, performance reviews,
@@ -160,6 +173,7 @@ ata process <recording-folder>    # reprocess a recording
 ata refresh reunioes/<note>.md    # summarize a note again and update people/commitments/decisions
 ata name reunioes/<note>.md "Pessoa 2" "Marta"   # name a voice; recognized from now on
 ata briefing "Marta"              # prepare a 1:1
+ata briefing --time "Checkout"    # where a team stands
 ata anexar "Marta" notas.docx     # keep documents about a person as context for briefings
 ata serve                         # open the window in your browser
 ```

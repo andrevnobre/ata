@@ -222,6 +222,99 @@ def person_summary(p, all_commitments, by_stem):
     }
 
 
+def team_notes(text):
+    notes = text.partition("## Notas")[2]
+    return re.sub(r"<!--.*?-->", "", notes, flags=re.S).strip()
+
+
+def team_summary(t, known, all_c):
+    members = []
+    keys = ata.team_member_keys(t, known)
+    for name in t["membros"]:
+        p = ata.find_person(name, known)
+        members.append({"nome": p["nome"] if p else name, "slug": p["path"].stem if p else None})
+    return {"slug": t["slug"], "nome": t["nome"], "membros": members, "aliases": t["aliases"],
+            "jira": t["jira"], "confluence": t["confluence"], "slack": t["slack"],
+            "abertos": sum(1 for c in all_c if not c["done"] and ata.slugify(c["who"]) in keys),
+            "atrasados": sum(1 for c in all_c if c["overdue"] and ata.slugify(c["who"]) in keys)}
+
+
+def team_detail(slug):
+    known, known_teams = ata.people(), ata.teams()
+    t = next((t for t in known_teams if t["slug"] == slug), None)
+    if t is None:
+        raise KeyError("time não encontrado")
+    all_c = commitments()
+    data = team_summary(t, known, all_c)
+    data["notas"] = team_notes(t["path"].read_text())
+    ms = ata.team_meetings(t, known_teams, known)
+    stems = {stem for stem, _, _ in ms}
+    data["reunioes"] = [meeting_summary(ata.MEETINGS / f"{stem}.md") for stem, _, _ in ms[:30]]
+    keys = ata.team_member_keys(t, known)
+    data["compromissos"] = [c for c in all_c if ata.slugify(c["who"]) in keys or c["stem"] in stems]
+    data["decisoes"] = []
+    if ata.DECISIONS.exists():
+        for block in re.split(r"(?m)^## ", ata.DECISIONS.read_text())[1:]:
+            head, _, body = block.partition("\n")
+            m = re.search(r"\[\[reunioes/([^|\]]+)\|([^\]]*)\]\]", head)
+            if m and m.group(1) in stems:
+                data["decisoes"].append({"date": head[:10], "stem": m.group(1), "titulo": m.group(2),
+                                         "decisoes": [l[2:] for l in body.splitlines() if l.startswith("- ")]})
+    b = ata.BRIEFINGS / f"time-{slug}.md"
+    if b.exists():
+        raw = b.read_text()
+        m = re.match(r"<!-- (.*?) -->\n# [^\n]*\n\n", raw)
+        data["briefing"] = {"quando": m.group(1) if m else "", "texto": raw[m.end():] if m else raw}
+    return data
+
+
+def add_team(name):
+    name = name.strip()
+    if not name:
+        raise ValueError("falta o nome")
+    if ata.find_team(name):
+        raise ValueError(f"o time {name} já existe")
+    with LOCK:
+        ata.TEAMS.mkdir(parents=True, exist_ok=True)
+        path = ata.TEAMS / f"{ata.slugify(name)}.md"
+        path.write_text(ata.TEAM_TEMPLATE.format(name=json.dumps(name, ensure_ascii=False), title=name))
+    return path.stem
+
+
+def save_team(slug, data):
+    t = next((t for t in ata.teams() if t["slug"] == slug), None)
+    if t is None:
+        raise KeyError("time não encontrado")
+    with LOCK:
+        text = t["path"].read_text()
+        if isinstance(data.get("nome"), str) and data["nome"].strip():
+            text = ata.set_frontmatter(text, "nome", json.dumps(data["nome"].strip(), ensure_ascii=False))
+        for key in ata.TEAM_LISTS:
+            if key in data:
+                items = [str(v).strip() for v in data[key] if str(v).strip()]
+                items = list(dict.fromkeys(items))  # no repeats, order kept
+                if re.search(rf"(?m)^{key}:", text.partition("\n---\n")[0]):
+                    text = ata.set_frontmatter(text, key, ata.yaml_list(items))
+                else:
+                    text = text.replace("\n---\n", f"\n{key}: {ata.yaml_list(items)}\n---\n", 1)
+        if "notas" in data:
+            head, sep, _ = text.partition("## Notas")
+            if not sep:
+                head, sep = text.rstrip() + "\n\n", "## Notas"
+            notes = data["notas"].strip()
+            text = head + sep + "\n\n" + (notes + "\n" if notes else "")
+        t["path"].write_text(text)
+
+
+def delete_team(slug):
+    t = next((t for t in ata.teams() if t["slug"] == slug), None)
+    if t is None:
+        raise KeyError("time não encontrado")
+    with LOCK:
+        t["path"].unlink()
+        (ata.BRIEFINGS / f"time-{slug}.md").unlink(missing_ok=True)
+
+
 def find_slug(slug):
     for p in ata.people():
         if p["path"].stem == slug:
@@ -370,6 +463,8 @@ def ask(question, session=None):
         session = str(uuid.uuid4())
         cmd[2:2] = ["--session-id", session]
         question += ACTIONS_HINT.format(owner=ata.OWNER or "o utilizador", today=dt.date.today().isoformat())
+        question += ("\n\n(Os times estão em times/<time>.md: membros e onde o time vive no Jira, Confluence e Slack. "
+                     "Uma reunião é do time se o título o nomeia ou se os membros são a maioria dos participantes.)")
         question += ("\n\n(Documentos sobre cada pessoa — notas antigas, avaliações — estão em "
                      "pessoas/anexos/<pessoa>/; dos .docx/.pdf lê o .txt ao lado.)")
         if ata.ATLASSIAN:
@@ -459,7 +554,9 @@ class Handler(BaseHTTPRequestHandler):
             by_stem = {m["stem"]: m for m in ms}
             team = [person_summary(p, all_c, by_stem) for p in ata.people()]
             team.sort(key=lambda t: (t["ultima_reuniao"] or ""), reverse=True)
-            return {"owner": ata.OWNER, "brain": str(ata.BRAIN), "team": team,
+            known = ata.people()
+            times = [team_summary(t, known, all_c) for t in ata.teams()]
+            return {"owner": ata.OWNER, "brain": str(ata.BRAIN), "team": team, "times": times,
                     "abertos": sum(1 for c in all_c if not c["done"]),
                     "atrasados": sum(1 for c in all_c if c["overdue"]),
                     "reunioes": ms[:5]}
@@ -482,6 +579,8 @@ class Handler(BaseHTTPRequestHandler):
                 if re.fullmatch(r"Pessoa \d+", label) and label not in voices:
                     data["falantes"].append({"label": label, "source": "sem-voz"})
             known = ata.people()
+            data["times"] = [{"slug": t["slug"], "nome": t["nome"]}
+                             for t in ata.meeting_teams(data["participantes"], data["titulo"], ata.teams(), known)]
             data["pessoas"] = {who: ata.find_person(who, known)["path"].stem
                                for who in {l["who"] for l in data["transcricao"]} | set(data["participantes"])
                                if ata.find_person(who, known)}
@@ -501,6 +600,11 @@ class Handler(BaseHTTPRequestHandler):
             return out
         if route == "people":
             return [{"slug": p["path"].stem, "nome": p["nome"]} for p in ata.people()]
+        if route == "teams":
+            known, all_c = ata.people(), commitments()
+            return [team_summary(t, known, all_c) for t in ata.teams()]
+        if route.startswith("team/"):
+            return team_detail(route[5:])
         if route.startswith("person/"):
             p = find_slug(route[7:])
             if p is None:
@@ -518,6 +622,9 @@ class Handler(BaseHTTPRequestHandler):
             # the owner's promises made in meetings with this person
             stems = {e["stem"] for e in data["timeline"]}
             data["meus"] = [c for c in all_c if ata.is_owner(c["who"]) and c["stem"] in stems]
+            keys = ata.person_keys(p)
+            data["times"] = [{"slug": t["slug"], "nome": t["nome"]} for t in ata.teams()
+                             if keys & ata.team_member_keys(t, [p])]
             data["anexos"] = [{"name": a["name"], "size": a["size"], "chars": a["chars"],
                                "date": dt.date.fromtimestamp(a["mtime"]).isoformat()} for a in ata.attachments(p)]
             b = ata.BRIEFINGS / f"{p['path'].stem}.md"
@@ -632,6 +739,20 @@ class Handler(BaseHTTPRequestHandler):
                                          body.get("details", ""))}
         if route.startswith("person/"):
             return save_person(route[7:], body)
+        if route == "teams/add":
+            return {"slug": add_team(body.get("nome", ""))}
+        if route.startswith("team/") and route.endswith("/apagar"):
+            delete_team(route[5:-7])
+            return {"ok": True}
+        if route.startswith("team/"):
+            save_team(route[5:], body)
+            return {"ok": True}
+        if route.startswith("briefing-time/"):
+            t = next((t for t in ata.teams() if t["slug"] == route[14:]), None)
+            if t is None:
+                raise KeyError("time não encontrado")
+            run_ata("briefing", "--time", t["nome"])
+            return {"ok": True}
         if route == "people/add":
             return {"slug": add_person(body.get("nome", ""))}
         if route.startswith("briefing/"):

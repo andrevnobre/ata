@@ -134,7 +134,7 @@ const views = {
     state.owner = o.owner;
     $("#brain-path").textContent = o.brain;
     $("#nav-abertos").textContent = o.abertos || "";
-    const cards = o.team.map((p) => `
+    const cards = (list) => list.map((p) => `
       <a class="card" href="#/pessoa/${encodeURIComponent(p.slug)}">
         <div class="row"><span class="name">${esc(p.nome)}</span><span class="spacer"></span>
           ${p.abertos ? `<span class="chip accent">${p.abertos} em aberto</span>` : ""}</div>
@@ -142,6 +142,7 @@ const views = {
         ${p.sinais.map((s) => `<span class="chip warn">${esc(s)}</span>`).join(" ")}
         ${p.recente.length ? `<ul>${p.recente.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
       </a>`).join("");
+    const teamCount = o.times.length ? `<a class="card stat" href="#/times" style="text-decoration:none"><b>${o.times.length}</b><span>times</span></a>` : "";
     app.innerHTML = `<div class="page">
       <div class="header"><div class="titles"><h1>Equipa</h1>
         <div class="muted">As pessoas com quem ${o.owner ? esc(o.owner) + " fala" : "falas"}, pelo que ficou das reuniões.</div></div>
@@ -150,10 +151,21 @@ const views = {
         <a class="card stat" href="#/compromissos" style="text-decoration:none"><b>${o.abertos}</b><span>compromissos em aberto</span></a>
         <a class="card stat" href="#/compromissos" style="text-decoration:none"><b style="color:${o.atrasados ? "var(--danger)" : "inherit"}">${o.atrasados}</b><span>atrasados</span></a>
         <div class="card stat"><b>${o.team.length}</b><span>pessoas</span></div>
+        ${teamCount}
       </div>
-      <h2>Pessoas</h2>
-      ${o.team.length ? `<div class="cards">${cards}</div>` :
-        `<div class="empty">Ainda não há pessoas. Aparecem sozinhas depois das reuniões, ou adiciona com “+ Pessoa”.</div>`}
+      ${!o.team.length ? `<h2>Pessoas</h2><div class="empty">Ainda não há pessoas. Aparecem sozinhas depois das reuniões, ou adiciona com “+ Pessoa”.</div>`
+        : !o.times.length ? `<h2>Pessoas</h2><div class="cards">${cards(o.team)}</div>`
+        : o.times.map((t) => {
+            const slugs = new Set(t.membros.map((m) => m.slug).filter(Boolean));
+            const ps = o.team.filter((p) => slugs.has(p.slug));
+            return `<h2><a href="#/time/${encodeURIComponent(t.slug)}" class="team-link">${esc(t.nome)}</a>
+              <span class="muted small">${ps.length} ${ps.length === 1 ? "pessoa" : "pessoas"}${t.abertos ? ` · ${t.abertos} em aberto` : ""}</span></h2>
+              ${ps.length ? `<div class="cards">${cards(ps)}</div>` : `<p class="muted small">Sem membros. <a href="#/time/${encodeURIComponent(t.slug)}">Adicionar →</a></p>`}`;
+          }).join("") + (() => {
+            const inTeam = new Set(o.times.flatMap((t) => t.membros.map((m) => m.slug)));
+            const rest = o.team.filter((p) => !inTeam.has(p.slug));
+            return rest.length ? `<h2>Sem time <span class="muted small">${rest.length}</span></h2><div class="cards">${cards(rest)}</div>` : "";
+          })()}
       <h2>Reuniões recentes</h2>
       ${meetingList(o.reunioes)}
       <p><a href="#/reunioes" class="muted small">Ver todas →</a></p>
@@ -163,6 +175,115 @@ const views = {
       if (!nome) return;
       try { const r = await api("people/add", { nome }); location.hash = "#/pessoa/" + r.slug; }
       catch (e) { toast(e.message, true); }
+    };
+  },
+
+  async times() {
+    const ts = await api("teams");
+    app.innerHTML = `<div class="page">
+      <div class="header"><div class="titles"><h1>Times</h1>
+        <div class="muted">Quem trabalha com quem. As reuniões entram no time quando o título o nomeia ou quando os membros são a maioria.</div></div>
+        <button class="btn primary" id="add-team">+ Time</button></div>
+      ${ts.length ? `<div class="cards">${ts.map((t) => `
+        <a class="card" href="#/time/${encodeURIComponent(t.slug)}">
+          <div class="row"><span class="name">${esc(t.nome)}</span><span class="spacer"></span>
+            ${t.atrasados ? `<span class="chip danger">${t.atrasados} atrasados</span>` : t.abertos ? `<span class="chip accent">${t.abertos} em aberto</span>` : ""}</div>
+          <div class="muted small">${t.membros.length ? esc(t.membros.map((m) => m.nome).join(", ")) : "sem membros"}</div>
+          <div class="row" style="margin-top:6px">${[...t.jira.map((k) => "Jira " + k), ...t.confluence.map((k) => "Confluence " + k), ...t.slack]
+            .map((x) => `<span class="chip">${esc(x)}</span>`).join("")}</div>
+        </a>`).join("")}</div>`
+        : `<div class="empty">Ainda não há times. Cria um com “+ Time” e indica quem faz parte.</div>`}
+    </div>`;
+    $("#add-team").onclick = async () => {
+      const nome = prompt("Nome do time:");
+      if (!nome) return;
+      try { const r = await api("teams/add", { nome }); location.hash = "#/time/" + r.slug; }
+      catch (e) { toast(e.message, true); }
+    };
+  },
+
+  async time(slug) {
+    const t = await api("team/" + slug);
+    const people = await api("people");
+    const open = t.compromissos.filter((c) => !c.done);
+    const list = (a) => a.join(", ");
+    app.innerHTML = `<div class="page">
+      <div class="header"><div class="titles">
+        <div class="muted small"><a href="#/times">Times</a> /</div>
+        <h1>${esc(t.nome)}</h1>
+        <div class="muted">${t.membros.length} ${t.membros.length === 1 ? "pessoa" : "pessoas"} · ${t.reunioes.length} reuniões${open.length ? ` · ${open.length} compromissos em aberto` : ""}</div>
+      </div>
+      <button class="btn primary" id="brief">Ponto de situação</button></div>
+      <div id="briefing">${t.briefing ? briefingCard(t.briefing, "Ponto de situação") : ""}</div>
+      <div class="grid2">
+        <section>
+          <h2>Reuniões do time</h2>
+          ${meetingList(t.reunioes)}
+          <h2>Compromissos em aberto</h2>
+          ${commitmentList(open)}
+          ${t.decisoes.length ? `<h2>Decisões</h2>${t.decisoes.slice(0, 8).map((d) => `
+            <div class="timeline-entry"><div class="row"><b>${fmtDate(d.date)}</b>
+              <a href="#/reuniao/${encodeURIComponent(d.stem)}">${esc(d.titulo)}</a></div>
+              <ul>${d.decisoes.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>`).join("")}` : ""}
+        </section>
+        <section>
+          <h2>Membros</h2>
+          <div class="row" id="members">${t.membros.map((m, i) => `<span class="chip member">
+            ${m.slug ? `<a href="#/pessoa/${encodeURIComponent(m.slug)}">${esc(m.nome)}</a>` : esc(m.nome)}
+            <button class="btn link" data-rm="${i}" title="Tirar do time">✕</button></span>`).join("") || `<span class="muted small">Ainda ninguém.</span>`}</div>
+          <form class="row" id="add-member" style="margin-top:8px">
+            <input type="text" id="member" list="team-people" placeholder="Nome da pessoa" style="flex:1">
+            <datalist id="team-people">${people.filter((p) => !t.membros.some((m) => m.slug === p.slug))
+              .map((p) => `<option value="${esc(p.nome)}">`).join("")}</datalist>
+            <button class="btn">Adicionar</button>
+          </form>
+          <h2>Onde o time trabalha</h2>
+          <div class="list">
+            <label class="item"><span class="body">Projetos Jira <span class="muted small">(chaves, ex.: MOTOCROSS)</span></span><input type="text" id="jira" value="${esc(list(t.jira))}"></label>
+            <label class="item"><span class="body">Espaços Confluence <span class="muted small">(chaves)</span></span><input type="text" id="confluence" value="${esc(list(t.confluence))}"></label>
+            <label class="item"><span class="body">Canais Slack</span><input type="text" id="slack" value="${esc(list(t.slack))}" placeholder="#team-…"></label>
+            <label class="item"><span class="body">Outros nomes <span class="muted small">(como aparece nos títulos)</span></span><input type="text" id="aliases" value="${esc(list(t.aliases))}"></label>
+          </div>
+          <h2>Notas</h2>
+          <textarea id="notes" placeholder="Missão, objetivos do trimestre, rituais, o que está em jogo…">${esc(t.notas)}</textarea>
+          <div class="row" style="margin-top:10px"><button class="btn link danger" id="delete">Apagar time</button><span class="spacer"></span><button class="btn" id="save">Guardar</button></div>
+          <p class="muted small">Separa vários valores com vírgulas. O ponto de situação usa o Jira, o Confluence e o Slack quando estão ligados.</p>
+        </section>
+      </div></div>`;
+    bindCommitments();
+    const split = (id) => $("#" + id).value.split(",").map((x) => x.trim()).filter(Boolean);
+    const saveMembers = async (membros) => {
+      try { await api("team/" + slug, { membros }); route(); } catch (e) { toast(e.message, true); }
+    };
+    $("#add-member").onsubmit = (e) => {
+      e.preventDefault();
+      const name = $("#member").value.trim();
+      if (name) saveMembers([...t.membros.map((m) => m.nome), name]);
+    };
+    $("#members").onclick = (e) => {
+      const b = e.target.closest("[data-rm]");
+      if (b) saveMembers(t.membros.filter((_, i) => i !== Number(b.dataset.rm)).map((m) => m.nome));
+    };
+    $("#save").onclick = async () => {
+      try {
+        await api("team/" + slug, { jira: split("jira").map((k) => k.toUpperCase()), confluence: split("confluence"),
+          slack: split("slack").map((c) => c.startsWith("#") ? c : "#" + c), aliases: split("aliases"), notas: $("#notes").value });
+        toast("Guardado");
+        route();
+      } catch (e) { toast(e.message, true); }
+    };
+    $("#delete").onclick = async () => {
+      if (!confirm(`Apagar o time “${t.nome}”? As pessoas e as reuniões ficam.`)) return;
+      try { await api(`team/${slug}/apagar`, {}); location.hash = "#/times"; } catch (e) { toast(e.message, true); }
+    };
+    $("#brief").onclick = async (ev) => {
+      const done = busy(ev.currentTarget, "A preparar… (~1 min)");
+      try {
+        await api("briefing-time/" + slug, {});
+        const fresh = await api("team/" + slug);
+        $("#briefing").innerHTML = briefingCard(fresh.briefing, "Ponto de situação");
+      } catch (e) { toast(e.message, true); }
+      done();
     };
   },
 
@@ -176,7 +297,8 @@ const views = {
         <h1>${esc(p.nome)}</h1>
         <div class="muted">${esc(p.papel || "sem papel definido")} · última reunião ${ago(p.ultima_reuniao)}
           ${p.ultima_1on1 ? ` · última 1:1 ${ago(p.ultima_1on1)}` : ""}</div>
-        <div class="row" style="margin-top:6px">${p.sinais.map((s) => `<span class="chip warn">${esc(s)}</span>`).join("")}</div>
+        <div class="row" style="margin-top:6px">${(p.times || []).map((t) =>
+          `<a class="chip accent" href="#/time/${encodeURIComponent(t.slug)}">${esc(t.nome)}</a>`).join("")}${p.sinais.map((s) => `<span class="chip warn">${esc(s)}</span>`).join("")}</div>
       </div>
       <button class="btn primary" id="brief">Preparar 1:1</button></div>
       <div id="briefing">${p.briefing ? briefingCard(p.briefing) : ""}</div>
@@ -306,6 +428,8 @@ const views = {
               </div>`).join("")}
             <datalist id="people-list"></datalist>`
             : `<p class="muted small">Esta reunião não tem vozes separadas.</p>`}
+          ${m.times?.length ? `<h2>Times</h2><div class="row">${m.times.map((t) =>
+            `<a class="chip accent" href="#/time/${encodeURIComponent(t.slug)}">${esc(t.nome)}</a>`).join("")}</div>` : ""}
           ${m.participantes.length ? `<h2>Participantes</h2><div class="row">${m.participantes.map((p) =>
             m.pessoas[p] ? `<a class="chip" href="#/pessoa/${encodeURIComponent(m.pessoas[p])}">${esc(p)}</a>` : `<span class="chip">${esc(p)}</span>`).join("")}</div>` : ""}
         </section>
@@ -716,9 +840,9 @@ async function uploadDoc(slug, file) {
   return data;
 }
 
-function briefingCard(b) {
+function briefingCard(b, label = "Briefing") {
   return `<div class="card" style="margin-bottom:22px;border-color:var(--accent)">
-    <div class="row"><b>Briefing</b><span class="spacer"></span><span class="muted small">gerado ${esc(b.quando)}</span></div>
+    <div class="row"><b>${esc(label)}</b><span class="spacer"></span><span class="muted small">gerado ${esc(b.quando)}</span></div>
     ${md(b.texto)}</div>`;
 }
 
@@ -731,7 +855,7 @@ async function route() {
   const name = parts[0] || "equipa";
   const view = views[name] || views.equipa;
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active",
-    a.dataset.nav === name || (name === "pessoa" && a.dataset.nav === "equipa") || (name === "reuniao" && a.dataset.nav === "reunioes")));
+    a.dataset.nav === name || (name === "pessoa" && a.dataset.nav === "equipa") || (name === "time" && a.dataset.nav === "times") || (name === "reuniao" && a.dataset.nav === "reunioes")));
   try {
     await view(parts[1], params);
     document.title = "Ata · " + ($("h1", app)?.textContent || "");

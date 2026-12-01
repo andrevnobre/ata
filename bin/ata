@@ -6,6 +6,7 @@
   ata refresh <note.md>...         summarize a note again and update people/commitments/decisions
   ata name <note.md> <label> <name>   name a voice ("Pessoa 2" → "Marta"); ata learns it for next time
   ata briefing "Nome"              prepare a 1:1: open commitments, topics to pick up, questions
+  ata briefing --time "Time"       where a team stands, across its meetings (and Jira/Confluence/Slack)
   ata anexar "Nome" <file>...      keep documents about a person (md, txt, doc/docx, pdf, rtf, odt,
                                    html) as context for their briefings: old 1:1 notes, reviews…
   ata serve [--port N]             open the second brain in the browser (team, people, commitments…)
@@ -526,11 +527,13 @@ def build_note(when, minutes, summary, transcript, title, audio_rel):
 #   pessoas/<nome>.md   one page per person: free notes (never touched) + a timeline
 #   compromissos.md     who committed to what, as a checklist
 #   decisoes.md         decisions, newest meeting first
+#   times/<nome>.md     a team: members, Jira projects, Confluence spaces, Slack channels, notes
 #   pessoas/anexos/<nome>/   documents about a person (the originals, plus a
 #                            "<file>.txt" with the text of the ones that aren't text)
 
 PEOPLE = BRAIN / "pessoas"
 ATTACHMENTS = PEOPLE / "anexos"
+TEAMS = BRAIN / "times"   # times/<nome>.md: members, and where the team lives in Jira/Confluence/Slack
 COMMITMENTS = BRAIN / "compromissos.md"
 DECISIONS = BRAIN / "decisoes.md"
 TIMELINE = "## Linha do tempo"
@@ -875,6 +878,154 @@ NOTAS:
 """
 
 
+# ---------------------------------------------------------------- teams
+#
+# A team is a page listing its members (by name, as in pessoas/) and where its work
+# lives elsewhere (Jira project keys, Confluence spaces, Slack channels). Meetings
+# aren't tagged by hand: a meeting belongs to a team when its title names the team,
+# or when the team's members are most of the people in it (a 1:1 with a member
+# counts), so it stays right as members change.
+
+TEAM_TEMPLATE = """---
+nome: {name}
+membros: []
+aliases: []
+jira: []
+confluence: []
+slack: []
+---
+
+# {title}
+
+## Notas
+
+<!-- Missão, objetivos do trimestre, rituais, o que está em jogo. O ata não mexe aqui. -->
+"""
+TEAM_LISTS = ("membros", "aliases", "jira", "confluence", "slack")
+
+
+def teams():
+    """[{"nome", "slug", "path", "membros", "aliases", "jira", "confluence", "slack"}]"""
+    found = []
+    for path in sorted(TEAMS.glob("*.md")):
+        fm = frontmatter(path.read_text())
+        team = {"nome": fm.get("nome") or path.stem, "slug": path.stem, "path": path}
+        for key in TEAM_LISTS:
+            team[key] = [str(v) for v in fm.get(key)] if isinstance(fm.get(key), list) else []
+        found.append(team)
+    return found
+
+
+def find_team(name, known_teams=None):
+    key = slugify(name)
+    for t in known_teams if known_teams is not None else teams():
+        if key in (t["slug"], slugify(t["nome"]), *(slugify(a) for a in t["aliases"])):
+            return t
+    return None
+
+
+def person_keys(person):
+    return {slugify(person["nome"]), *(slugify(a) for a in person["aliases"])}
+
+
+def team_member_keys(team, known):
+    """Slugs of every name the team's members go by."""
+    keys = set()
+    for name in team["membros"]:
+        p = find_person(name, known)
+        keys |= person_keys(p) if p else {slugify(name)}
+    return keys
+
+
+def meeting_teams(participants, title, known_teams, known):
+    """The teams a meeting belongs to (see the comment above)."""
+    others = [slugify(p) for p in participants if isinstance(p, str) and not is_owner(p)]
+    title_key = f"-{slugify(title or '')}-"
+    out = []
+    for t in known_teams:
+        names = [n for n in (slugify(t["nome"]), *(slugify(a) for a in t["aliases"])) if len(n) >= 2]
+        by_title = any(f"-{n}-" in title_key for n in names)
+        members = team_member_keys(t, known)
+        present = sum(1 for o in others if o in members)
+        if by_title or present >= 2 or (present and present * 2 >= len(others)):
+            out.append(t)
+    return out
+
+
+def team_meetings(team, known_teams=None, known=None):
+    """[(stem, frontmatter, text)] of the team's meetings, newest first."""
+    known = known if known is not None else people()
+    known_teams = known_teams if known_teams is not None else teams()
+    out = []
+    for note in sorted(MEETINGS.glob("*.md"), reverse=True):
+        text = note.read_text()
+        fm = frontmatter(text)
+        parts = fm.get("participantes") if isinstance(fm.get("participantes"), list) else []
+        if any(t["slug"] == team["slug"] for t in meeting_teams(parts, fm.get("titulo"), known_teams, known)):
+            out.append((note.stem, fm, text))
+    return out
+
+
+def team_context(team, max_meetings=6):
+    """What a team briefing is built from: the team page, its members' pages (notes
+    and latest timeline entries), open commitments of members and from the team's
+    meetings, and the summaries of its latest meetings."""
+    known = people()
+    members = [p for p in (find_person(n, known) for n in team["membros"]) if p]
+    keys = team_member_keys(team, known)
+    meetings = team_meetings(team, known=known)
+    stems = {stem for stem, _, _ in meetings}
+    commitments = []
+    for line, details in commitment_blocks(COMMITMENTS.read_text().splitlines() if COMMITMENTS.exists() else []):
+        m = re.match(r"- \[ \] \*\*([^*]+)\*\*: ", line)
+        if m and (slugify(m.group(1)) in keys or any(f"reunioes/{s}|" in line for s in stems)):
+            commitments.append("\n".join([line, *details]))
+    people_part = []
+    for p in members:
+        page = p["path"].read_text()
+        notes, _, timeline = page.partition("## Notas")[2].partition(TIMELINE)
+        entries = re.split(r"(?m)^### ", timeline)[1:3]
+        people_part.append(f"### {p['nome']}\n{notes.strip()}\n" + "".join("### " + e for e in entries))
+    summaries = [f"### Reunião {stem}\n" + text.partition("## Transcrição")[0] for stem, _, text in meetings[:max_meetings]]
+    return "\n\n".join([
+        f"## Página do time {team['nome']}\n{team['path'].read_text()}",
+        "## Membros\n" + ("\n\n".join(people_part) or "(sem membros com página)"),
+        "## Compromissos em aberto\n" + ("\n".join(commitments) or "(nenhum)"),
+        "## Últimas reuniões do time\n" + ("\n\n".join(summaries) or "(nenhuma)")])
+
+
+TEAM_BRIEFING_PROMPT = """És o assistente de um engineering manager ({owner}). Prepara um ponto de situação do time
+{name} para hoje, {today}, a partir das notas abaixo (página do time, pessoas, compromissos, reuniões).
+Em português, Markdown, conciso, factual:
+
+## Em resumo
+Duas ou três frases: onde o time está, o que mudou desde a última reunião.
+
+## O que avançou
+## Em risco ou bloqueado
+Com quem está e desde quando.
+
+## Compromissos em aberto
+Os mais importantes primeiro; marca os atrasados.
+
+## Por pessoa
+Uma linha por membro: o que tem em mãos, algum sinal a ter em conta.
+
+## Para a próxima reunião do time
+Temas e perguntas.
+
+Cita a data da reunião de onde vem cada ponto, entre parênteses. Não inventes nada.
+
+NOTAS:
+"""
+
+TEAM_TOOLS_BRIEFING = """
+Antes de escreveres, usa o acesso de leitura que tens:{jira}{confluence}{slack}
+Acrescenta uma secção "## Fora das reuniões" com ligações, e usa o estado real nas outras secções.
+Se as ferramentas falharem, diz isso numa linha e segue só com as notas.
+"""
+
+
 # ---------------------------------------------------------------- documents about a person
 #
 # Old 1:1 notes, performance reviews, career plans… dropped on a person so their
@@ -1018,13 +1169,41 @@ def person_context(person, max_meetings=4):
                              + "\n\n".join(docs)] if docs else []))
 
 
+def team_briefing(team):
+    """A team's state of play, cached in .ata/briefings/time-<slug>.md."""
+    if not shutil.which("claude"):
+        sys.exit("o ponto de situação precisa do Claude Code (claude) instalado")
+    prompt = TEAM_BRIEFING_PROMPT.format(owner=OWNER or "o utilizador", name=team["nome"],
+                                         today=f"{dt.date.today():%Y-%m-%d} ({WEEKDAYS[dt.date.today().weekday()]})")
+    jira = (f"\n- Jira, projetos {', '.join(team['jira'])}: o que fechou nos últimos 14 dias, o que está em curso, "
+            "o que está parado há mais de 5 dias." if ATLASSIAN and team["jira"] else "")
+    confluence = (f"\n- Confluence, espaços {', '.join(team['confluence'])}: páginas criadas ou editadas nos últimos "
+                  "14 dias." if ATLASSIAN and team["confluence"] else "")
+    slack = (f"\n- Slack, canais {', '.join(team['slack'])}: decisões, pedidos, incidentes e bloqueios dos últimos "
+             "7 dias (nada de conversa social)." if SLACK and team["slack"] else "")
+    if jira or confluence or slack:
+        prompt = TEAM_TOOLS_BRIEFING.format(jira=jira, confluence=confluence, slack=slack) + "\n" + prompt
+    out = subprocess.run(claude_cmd(), input=prompt + team_context(team), env=claude_env(),
+                         capture_output=True, text=True, timeout=900, cwd=tempfile.gettempdir())
+    text = out.stdout.strip()
+    if out.returncode != 0 or not text:
+        sys.exit("o ponto de situação falhou: " + (out.stderr.strip()[:300] or "sem resposta"))
+    BRIEFINGS.mkdir(parents=True, exist_ok=True)
+    (BRIEFINGS / f"time-{team['slug']}.md").write_text(
+        f"<!-- {dt.datetime.now():%Y-%m-%d %H:%M} -->\n# Time: {team['nome']}\n\n{text}\n")
+    return text
+
+
 def briefing(name):
     """Generate (and cache) a 1:1 briefing for a person. Returns Markdown."""
-    person = find_person(name, people())
-    if person is None:
-        sys.exit(f"não conheço ninguém chamado {name} (ver pessoas/)")
     if not shutil.which("claude"):
         sys.exit("o briefing precisa do Claude Code (claude) instalado")
+    person = find_person(name, people())
+    if person is None:
+        team = find_team(name)
+        if team is None:
+            sys.exit(f"não conheço ninguém (nem nenhum time) chamado {name} (ver pessoas/ e times/)")
+        return team_briefing(team)
     prompt = BRIEFING_PROMPT.format(owner=OWNER or "o utilizador", name=person["nome"],
                                     today=f"{dt.date.today():%Y-%m-%d} ({WEEKDAYS[dt.date.today().weekday()]})")
     if ATLASSIAN:
@@ -1151,8 +1330,14 @@ def main():
 
     # Commands that only read and write the second brain.
     if args[:1] == ["briefing"]:
+        if len(args) == 3 and args[1] == "--time":
+            team = find_team(args[2])
+            if team is None:
+                sys.exit(f"não conheço nenhum time chamado {args[2]} (ver times/)")
+            print(team_briefing(team))
+            return
         if len(args) != 2:
-            sys.exit('usage: ata briefing "Nome"')
+            sys.exit('usage: ata briefing "Nome"  |  ata briefing --time "Time"')
         print(briefing(args[1]))
         return
     if args[:1] == ["anexar"]:

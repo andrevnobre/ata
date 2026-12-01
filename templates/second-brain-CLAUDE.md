@@ -20,7 +20,11 @@ para fazer perguntas sobre o conteúdo.
 - `pessoas/anexos/<nome>/`: documentos sobre a pessoa (notas antigas de 1:1, avaliações, planos
   de carreira), muitas vezes de antes do `ata`. Dos .docx/.pdf/.rtf há um `<ficheiro>.txt` ao
   lado com o texto: lê esse. Adicionam-se na janela ou com `ata anexar "Nome" <ficheiro>`.
+- `times/<nome>.md`: um time. Frontmatter `nome`, `membros` (nomes como em `pessoas/`), `aliases`,
+  `jira` (chaves de projeto), `confluence` (espaços), `slack` (canais); secção "Notas" à mão. Uma
+  reunião é do time se o título o nomeia ou se os membros são a maioria dos participantes.
 - `compromissos.md`: checklist de quem se comprometeu com o quê, com prazo e ligação à reunião.
+  As linhas indentadas por baixo de um item são a descrição dele (e "📅 …" diz que está no calendário).
   É aqui que se marca `[x]` quando algo fica feito (a fonte de verdade, não as notas).
 - `decisoes.md`: decisões por reunião, a mais recente primeiro.
 - `reunioes/audio/`: o áudio comprimido (m4a) de cada reunião. Não está no git.

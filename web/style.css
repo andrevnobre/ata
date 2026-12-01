@@ -234,3 +234,10 @@ input[type=checkbox] { width: 16px; height: 16px; margin-top: 2px; accent-color:
 .c-cal select { max-width: 260px; }
 .btn.link.danger { color: var(--danger); }
 input[type=time] { border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 6px 10px; outline: none; }
+
+/* teams */
+.team-link { text-decoration: none; }
+.team-link:hover { color: var(--accent); }
+.chip.member { display: inline-flex; align-items: center; gap: 2px; padding-right: 2px; color: var(--text); }
+.chip.member a { text-decoration: none; }
+.chip.member .btn.link { padding: 0 4px; font-size: 11px; }
