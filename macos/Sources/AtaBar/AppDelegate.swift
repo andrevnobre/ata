@@ -206,7 +206,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private func notifyResult(_ result: PipelineResult) {
         NSLog("ata: pipeline ok=%d note=%@ log=%@", result.ok ? 1 : 0, result.notePath ?? "-", result.log.path)
-        if result.ok, let path = result.notePath {
+        if result.discarded {
+            notify(id: UUID().uuidString, category: Notif.done, title: "Gravação vazia descartada",
+                   body: "Não foi detetada fala, por isso não foi criada nenhuma nota.", info: [:])
+        } else if result.ok, let path = result.notePath {
             notify(id: UUID().uuidString, category: Notif.done, title: "✓ \(result.title ?? "Reunião guardada")",
                    body: "Nota guardada no second brain. Clique para abrir.", info: ["path": path])
         } else {

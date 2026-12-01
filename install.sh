@@ -46,7 +46,7 @@ ln -sf "$REPO/bin/ata" "$HOME/.local/bin/ata"
 [[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || echo "add ~/.local/bin to your PATH"
 
 step "Setting up the second brain at $BRAIN"
-mkdir -p "$BRAIN/reunioes/audio"
+mkdir -p "$BRAIN/reunioes/audio" "$BRAIN/pessoas"
 [[ -f "$BRAIN/CLAUDE.md" ]] || cp templates/second-brain-CLAUDE.md "$BRAIN/CLAUDE.md"
 [[ -f "$BRAIN/.gitignore" ]] || printf ".ata/\nreunioes/audio/\n" > "$BRAIN/.gitignore"
 

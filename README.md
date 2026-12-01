@@ -36,10 +36,29 @@ Ata.app (menu bar)  ──►  mic.wav + system.wav  ──►  whisper.cpp (loc
    each word is attributed to the voice speaking at that moment. Common Whisper hallucinations over
    silence are filtered out. If you're not wearing headphones, the mic picks up
    the other side through your speakers; those echoed segments are detected and dropped.
-3. **Summarize:** `claude -p` turns the transcript into a title, summary, decisions, action items
-   (as a checklist), topics, participants and tags.
+3. **Summarize:** `claude -p` turns the transcript into a title, meeting type, summary, decisions,
+   commitments (with dates), topics, participants, tags, and notes about each person.
 4. **File:** a Markdown note with YAML frontmatter, plus an `.m4a` (~30 MB/hour). The raw WAVs are
-   deleted.
+   deleted. The meeting is then spread into the rest of the second brain (below).
+
+### The second brain
+
+Plain Markdown, so it works with Obsidian, VS Code, git, or just Claude Code:
+
+```
+~/second-brain/
+├── CLAUDE.md            how Claude should read and answer from this folder
+├── reunioes/            one note per meeting (+ audio/ with the .m4a files)
+├── pessoas/<nome>.md    one page per person: your own notes + a timeline of every meeting with them
+├── compromissos.md      who committed to what and by when; tick [x] when done
+└── decisoes.md          decisions, newest first
+```
+
+Every automatic entry links back to its meeting, and ata never touches the "Notas" section of a
+person's page. Add other spellings of a name to `aliases` so future meetings land on the same page.
+`ata refresh <note>` summarizes a meeting again (say, after you named a "Pessoa 2" in the
+transcript) and replaces that meeting's entries instead of duplicating them; commitments you
+already ticked stay ticked.
 
 **Long meetings:** a one-hour meeting is processed in about 5–6 minutes on an M-series Mac (including speaker separation)
 (~1 GB of temporary WAV, a ~25 MB `.m4a` kept). If you switch microphones or headphones mid-call, the
@@ -95,13 +114,15 @@ open ata://process-pending  # retry recordings that weren't processed
 ata "Call with Acme"              # record until Ctrl+C, then process
 ata --no-summary                  # transcript only, nothing leaves the Mac
 ata process <recording-folder>    # reprocess a recording
+ata refresh reunioes/<note>.md    # summarize a note again and update people/commitments/decisions
 ```
 
 **Ask about your meetings:**
 
 ```bash
 cd ~/second-brain && claude
-> what action items are still open from this week's meetings?
+> what commitments are still open from this week's meetings?
+> prepare my 1:1 with Marta
 ```
 
 ## Configuration

@@ -3,6 +3,7 @@
 
   ata ["optional title"]           record (Ctrl+C to stop), then process
   ata process <folder> [title]     (re)process an existing recording
+  ata refresh <note.md>...         summarize a note again and update people/commitments/decisions
   ata --no-summary ...             don't send the transcript to Claude for a summary
 
 Audio and transcription never leave the Mac. Only the summary uses Claude
@@ -282,22 +283,36 @@ def merge(mine, others):
 
 # ---------------------------------------------------------------- summary
 
-SUMMARY_PROMPT = """Abaixo está a transcrição automática de uma reunião (pode ter erros de
-reconhecimento). "Eu" é {owner}; "Outros" são os restantes participantes.
+SUMMARY_PROMPT = """Abaixo está a transcrição automática de uma reunião de {date} (pode ter erros
+de reconhecimento). "Eu" é {owner}; "Outros" são os restantes participantes.
 {hint}
 Responde APENAS com um objeto JSON válido, sem texto à volta, com estas chaves:
 - "titulo": título curto e específico (máx. 8 palavras)
+- "tipo": um de "1:1", "equipa", "cliente", "entrevista", "outra"
 - "resumo": 3 a 6 frases com o essencial
 - "decisoes": lista de strings com decisões tomadas (vazia se nenhuma)
-- "acoes": lista de objetos {{"quem": "...", "o_que": "...", "prazo": "... ou null"}}
+- "acoes": lista de objetos {{"quem": "...", "o_que": "...", "prazo": "AAAA-MM-DD ou null"}}
+  com o que alguém se comprometeu a fazer. Para o que o "Eu" assumiu, "quem" é "{owner}".
+  Converte prazos relativos ("quarta", "amanhã") em datas a partir de {date}.
 - "topicos": lista de tópicos discutidos (frases curtas)
-- "participantes": nomes de pessoas que participaram (só os que conseguires inferir)
+- "participantes": nomes de quem esteve presente (só os que conseguires inferir; não incluas
+  pessoas apenas mencionadas)
+- "pessoas": lista de objetos {{"nome": "...", "notas": ["..."]}}, um por pessoa identificada
+  pelo nome, presente ou só mencionada com relevância (exceto {owner}), com o que um gestor
+  quereria lembrar sobre essa
+  pessoa: preocupações, bloqueios, feedback dado ou recebido, carreira, estado de espírito,
+  contexto pessoal que ela partilhou. Notas curtas e factuais; lista vazia se nada relevante.
 - "tags": 2 a 5 tags em minúsculas, sem espaços (ex.: "cliente", "produto", "contratacao")
-Escreve os valores na língua da reunião.
+Escreve os valores na língua da reunião.{known}
 
 TRANSCRIÇÃO:
 """
 
+WEEKDAYS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira",
+            "sábado", "domingo"]
+
+KNOWN_PEOPLE_PROMPT = """
+Pessoas já conhecidas: {names}. Se um participante for uma delas, usa exatamente esse nome."""
 
 SPEAKERS_PROMPT = """
 "Pessoa 1", "Pessoa 2"… são vozes diferentes separadas automaticamente (pode haver erros).
@@ -306,12 +321,15 @@ SÓ se for claro pela conversa (ex.: alguém responde a "Pedro, consegues…?");
 """
 
 
-def summarize(transcript, title_hint, speakers=()):
+def summarize(transcript, title_hint, when, speakers=()):
     if not shutil.which("claude"):
         log("claude CLI não encontrado; sem resumo")
         return None
+    known = [p["nome"] for p in people()]
     prompt = SUMMARY_PROMPT.format(
-        owner=OWNER or "o dono destas notas",
+        date=f"{when:%Y-%m-%d} ({WEEKDAYS[when.weekday()]})",
+        owner=OWNER or "Eu",
+        known=KNOWN_PEOPLE_PROMPT.format(names=", ".join(known)) if known else "",
         hint=(f'O utilizador indicou o tema: "{title_hint}".\n' if title_hint else "")
         + (SPEAKERS_PROMPT if speakers else ""))
     try:
@@ -354,6 +372,7 @@ def build_note(when, minutes, summary, transcript, title, audio_rel):
         f"data: {when:%Y-%m-%d %H:%M}",
         f"duracao_min: {minutes}",
         f"titulo: {json.dumps(title, ensure_ascii=False)}",
+        f"tipo: {json.dumps(s.get('tipo') or 'outra', ensure_ascii=False)}",
         f"participantes: {yaml_list(s.get('participantes', []))}",
         f"tags: {yaml_list(s.get('tags', []))}",
         f"audio: {audio_rel}",
@@ -364,10 +383,11 @@ def build_note(when, minutes, summary, transcript, title, audio_rel):
         if s.get("decisoes"):
             parts += ["## Decisões", ""] + [f"- {d}" for d in s["decisoes"]] + [""]
         if s.get("acoes"):
+            # The checklist with status lives in compromissos.md; this is the snapshot.
             parts += ["## Ações", ""]
             for a in s["acoes"]:
                 prazo = f" (até {a['prazo']})" if a.get("prazo") else ""
-                parts.append(f"- [ ] **{a.get('quem', '?')}**: {a.get('o_que', '')}{prazo}")
+                parts.append(f"- **{a.get('quem', '?')}**: {a.get('o_que', '')}{prazo}")
             parts.append("")
         if s.get("topicos"):
             parts += ["## Tópicos", ""] + [f"- {t}" for t in s["topicos"]] + [""]
@@ -375,12 +395,216 @@ def build_note(when, minutes, summary, transcript, title, audio_rel):
     return title, "\n".join(parts)
 
 
+# ---------------------------------------------------------------- second brain
+#
+# Besides one note per meeting, ata keeps three kinds of files up to date. All plain
+# Markdown, safe to edit by hand; every automatic entry links back to its meeting
+# ([[reunioes/<stem>|…]]), which is also how re-processing a meeting replaces its
+# entries instead of duplicating them.
+#
+#   pessoas/<nome>.md   one page per person: free notes (never touched) + a timeline
+#   compromissos.md     who committed to what, as a checklist
+#   decisoes.md         decisions, newest meeting first
+
+PEOPLE = BRAIN / "pessoas"
+COMMITMENTS = BRAIN / "compromissos.md"
+DECISIONS = BRAIN / "decisoes.md"
+TIMELINE = "## Linha do tempo"
+
+PERSON_TEMPLATE = """---
+nome: {name}
+papel: ""
+aliases: []
+ultima_reuniao: {date}
+---
+
+# {title}
+
+## Notas
+
+<!-- Escreve aqui à vontade: o ata nunca altera esta secção. -->
+
+{timeline}
+
+<!-- O ata acrescenta uma entrada por reunião em que esta pessoa aparece, a mais recente primeiro. -->
+"""
+
+COMMITMENTS_HEADER = """# Compromissos
+
+<!-- O ata acrescenta aqui o que ficou combinado em cada reunião.
+     Marca [x] quando estiver feito; podes editar ou apagar linhas à vontade. -->
+"""
+
+DECISIONS_HEADER = """# Decisões
+
+<!-- O ata acrescenta aqui as decisões de cada reunião, a mais recente primeiro. -->
+"""
+
+
+def frontmatter(text):
+    """Minimal YAML frontmatter reader for the flat key: value pairs ata writes."""
+    m = re.match(r"---\n(.*?)\n---\n", text, re.S)
+    out = {}
+    for line in (m.group(1).splitlines() if m else []):
+        key, sep, value = line.partition(":")
+        if not sep:
+            continue
+        value = value.strip()
+        try:
+            out[key.strip()] = json.loads(value) if value[:1] in '["' else value
+        except ValueError:
+            out[key.strip()] = value
+    return out
+
+
+def set_frontmatter(text, key, value):
+    return re.sub(rf"(?m)^{key}:.*$", f"{key}: {value}", text, count=1)
+
+
+def people():
+    """Known people from pessoas/*.md: [{"nome", "aliases", "path"}]."""
+    found = []
+    for path in sorted(PEOPLE.glob("*.md")):
+        fm = frontmatter(path.read_text())
+        aliases = fm.get("aliases") if isinstance(fm.get("aliases"), list) else []
+        found.append({"nome": fm.get("nome") or path.stem, "aliases": aliases, "path": path})
+    return found
+
+
+def is_owner(name):
+    key = slugify(name)
+    return key == "eu" or (OWNER and key in (slugify(OWNER), slugify(OWNER.split()[0])))
+
+
+def find_person(name, known):
+    key = slugify(name)
+    for p in known:
+        if key in {slugify(p["nome"]), *(slugify(a) for a in p["aliases"])}:
+            return p
+    return None
+
+
+def meeting_link(stem, label):
+    return f"[[reunioes/{stem}|{label}]]"
+
+
+def upsert_section(text, level, stem, block):
+    """Replace (or add) the section of `text` that links to meeting `stem`, keeping
+    sections ordered newest first. Sections start with `level` (e.g. "### ")."""
+    preamble, *sections = re.split(rf"(?m)^(?={re.escape(level)})", text)
+    sections = [s for s in sections if f"[[reunioes/{stem}|" not in s.splitlines()[0]]
+    if block:
+        sections.append(block.rstrip("\n") + "\n\n")
+
+    def key(section):
+        m = re.search(r"\[\[reunioes/([^|\]]+)", section.splitlines()[0])
+        return m.group(1) if m else ""
+    sections.sort(key=key, reverse=True)
+    body = "".join(sections).rstrip("\n")
+    return preamble.rstrip("\n") + ("\n\n" + body if body else "") + "\n"
+
+
+def update_person(name, notes, stem, title, when, known):
+    person = find_person(name, known)
+    if person is None:
+        path = PEOPLE / f"{slugify(name)}.md"
+        path.write_text(PERSON_TEMPLATE.format(
+            name=json.dumps(name, ensure_ascii=False), title=name,
+            date=f"{when:%Y-%m-%d}", timeline=TIMELINE))
+        known.append({"nome": name, "aliases": [], "path": path})
+        person = known[-1]
+    path = person["path"]
+    text = path.read_text()
+    if TIMELINE not in text:
+        text = text.rstrip("\n") + f"\n\n{TIMELINE}\n"
+    head, _, timeline = text.partition(TIMELINE)
+    notes = [n for n in notes if isinstance(n, str) and n.strip()] or ["Participou na reunião."]
+    block = f"### {when:%Y-%m-%d} · {meeting_link(stem, title)}\n\n" + "".join(f"- {n}\n" for n in notes)
+    text = head + TIMELINE + "\n\n" + upsert_section(timeline.lstrip("\n"), "### ", stem, block)
+    last = frontmatter(text).get("ultima_reuniao", "")
+    if f"{when:%Y-%m-%d}" > str(last):
+        text = set_frontmatter(text, "ultima_reuniao", f"{when:%Y-%m-%d}")
+    path.write_text(text)
+    return person["nome"]
+
+
+def keywords(text):
+    return {w for w in re.findall(r"\w+", norm(text)) if len(w) >= 4}
+
+
+def same_commitment(a, b):
+    """Two wordings of the same commitment (Claude rephrases on every run)."""
+    ka, kb = keywords(a), keywords(b)
+    return bool(ka and kb) and len(ka & kb) / min(len(ka), len(kb)) >= 0.6
+
+
+def update_commitments(actions, stem, when):
+    lines = (COMMITMENTS.read_text() if COMMITMENTS.exists() else COMMITMENTS_HEADER).splitlines()
+    mine = f"[[reunioes/{stem}|"
+    # Already ticked off in a previous run: keep them and don't add them again.
+    done = [l[6:].split(" · ")[0] for l in lines if mine in l and l.lower().startswith("- [x] ")]
+    lines = [l for l in lines if not (mine in l and l.startswith("- [ ] "))]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if lines and not lines[-1].startswith("- ["):
+        lines.append("")
+    for a in actions:
+        what = (a.get("o_que") or "").strip()
+        if not what:
+            continue
+        who = (a.get("quem") or "?").strip()
+        who = (OWNER or "Eu") if is_owner(who) else who
+        due = f" · até {a['prazo']}" if a.get("prazo") else ""
+        if any(d.startswith(f"**{who}**:") and same_commitment(d, what) for d in done):
+            continue
+        lines.append(f"- [ ] **{who}**: {what}{due} · {meeting_link(stem, f'{when:%Y-%m-%d}')}")
+    COMMITMENTS.write_text("\n".join(lines) + "\n")
+
+
+def update_decisions(decisions, stem, title, when):
+    text = DECISIONS.read_text() if DECISIONS.exists() else DECISIONS_HEADER
+    block = (f"## {when:%Y-%m-%d} · {meeting_link(stem, title)}\n\n"
+             + "".join(f"- {d}\n" for d in decisions)) if decisions else None
+    DECISIONS.write_text(upsert_section(text, "## ", stem, block))
+
+
+def update_brain(summary, stem, title, when):
+    """Spread one meeting's summary into the people, commitments and decisions files."""
+    if not summary:
+        return
+    PEOPLE.mkdir(parents=True, exist_ok=True)
+    known = people()
+    notes = {}
+    for p in summary.get("pessoas") or []:
+        if isinstance(p, dict) and isinstance(p.get("nome"), str):
+            notes.setdefault(p["nome"].strip(), []).extend(p.get("notas") or [])
+    for name in summary.get("participantes") or []:
+        if isinstance(name, str):
+            notes.setdefault(name.strip(), [])
+    for name, person_notes in notes.items():
+        if name and not is_owner(name) and not re.fullmatch(r"Pessoa \d+|Outros", name):
+            update_person(name, person_notes, stem, title, when, known)
+    update_commitments([a for a in summary.get("acoes") or [] if isinstance(a, dict)], stem, when)
+    update_decisions([d for d in summary.get("decisoes") or [] if isinstance(d, str)], stem, title, when)
+
+
+def file_note(when, minutes, summary, transcript, title_hint, stem, audio_rel):
+    title, note = build_note(when, minutes, summary, transcript, title_hint, audio_rel)
+    note_path = MEETINGS / f"{stem}.md"
+    note_path.write_text(note)
+    update_brain(summary, stem, title, when)
+    return title, note_path
+
+
+# ---------------------------------------------------------------- pipeline
+
 def process(folder, title_hint=None, with_summary=True):
     folder = Path(folder)
     mic, system = folder / "mic.wav", folder / "system.wav"
     when = dt.datetime.strptime(folder.name[:17], "%Y-%m-%d-%H%M%S") if re.match(
         r"\d{4}-\d{2}-\d{2}-\d{6}", folder.name) else dt.datetime.now()
-    minutes = round(max(duration_seconds(mic), duration_seconds(system)) / 60)
+    seconds = max(duration_seconds(mic), duration_seconds(system))
+    minutes = round(seconds / 60)
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -398,10 +622,15 @@ def process(folder, title_hint=None, with_summary=True):
     speakers = sorted({who for *_, who in others if who.startswith("Pessoa ")})
     transcript = merge(drop_echo(mine, others), others)
 
+    if not transcript and seconds < 60:  # started by mistake: nothing worth keeping
+        shutil.rmtree(folder)
+        print("\n✓ Gravação vazia descartada")
+        return
+
     summary = None
     if with_summary and transcript:
         log("a resumir com o Claude…")
-        summary = summarize(transcript, title_hint, speakers)
+        summary = summarize(transcript, title_hint, when, speakers)
         transcript = apply_speaker_names(transcript, (summary or {}).get("falantes"))
 
     stem = f"{when:%Y-%m-%d-%H%M}-" + slugify((summary or {}).get("titulo") or title_hint or "reuniao")
@@ -416,11 +645,31 @@ def process(folder, title_hint=None, with_summary=True):
         cmd += ["-filter_complex", "amix=inputs=2:normalize=0", "-ac", "1"]
     run(cmd + ["-c:a", "aac", "-b:a", "64k", str(audio_path)])
 
-    title, note = build_note(when, minutes, summary, transcript, title_hint, f"audio/{stem}.m4a")
-    note_path = MEETINGS / f"{stem}.md"
-    note_path.write_text(note)
+    title, note_path = file_note(when, minutes, summary, transcript, title_hint, stem, f"audio/{stem}.m4a")
     shutil.rmtree(folder)  # raw WAVs are big; the m4a and the note stay
     # The menu bar app parses these two lines.
+    print(f"\n✓ {title}\n  {note_path}")
+
+
+def refresh(note_path):
+    """Summarize an existing note again from its transcript and update the second
+    brain: for notes made before the people/commitments files existed, or after
+    fixing names in the transcript by hand."""
+    note_path = Path(note_path).resolve()
+    text = note_path.read_text()
+    fm = frontmatter(text)
+    when = dt.datetime.strptime(fm["data"], "%Y-%m-%d %H:%M")
+    transcript = text.partition("## Transcrição\n\n")[2].strip()
+    if not transcript or transcript.startswith("_(sem fala"):
+        sys.exit("esta nota não tem transcrição")
+    speakers = sorted(set(re.findall(r"\] (Pessoa \d+):\*\*", transcript)))
+    log("a resumir com o Claude…")
+    summary = summarize(transcript, None, when, speakers)
+    if not summary:
+        sys.exit("o resumo falhou; a nota ficou como estava")
+    transcript = apply_speaker_names(transcript, summary.get("falantes"))
+    title, _ = file_note(when, int(fm.get("duracao_min") or 0), summary, transcript, fm.get("titulo"),
+                         note_path.stem, fm.get("audio", ""))
     print(f"\n✓ {title}\n  {note_path}")
 
 
@@ -438,7 +687,12 @@ def main():
         sys.exit(f"missing models in {MODELS} (run ./install.sh)")
     MEETINGS.mkdir(parents=True, exist_ok=True)
 
-    if args[:1] == ["process"]:
+    if args[:1] == ["refresh"]:
+        if len(args) < 2:
+            sys.exit("usage: ata refresh <note.md>...")
+        for note in args[1:]:
+            refresh(note)
+    elif args[:1] == ["process"]:
         if len(args) < 2:
             sys.exit("usage: ata process <folder> [title]")
         process(args[1], args[2] if len(args) > 2 else None, with_summary)

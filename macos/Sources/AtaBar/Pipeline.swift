@@ -25,6 +25,8 @@ struct PipelineResult {
     let title: String?
     let notePath: String?
     let log: URL
+    /// The script succeeded but kept nothing (an empty recording started by mistake).
+    var discarded: Bool { ok && notePath == nil }
 }
 
 enum Pipeline {
@@ -66,6 +68,6 @@ enum Pipeline {
             title = String(lines[i].dropFirst(2))
             if i + 1 < lines.count { path = lines[i + 1].trimmingCharacters(in: .whitespaces) }
         }
-        return PipelineResult(ok: process.terminationStatus == 0 && path != nil, title: title, notePath: path, log: log)
+        return PipelineResult(ok: process.terminationStatus == 0 && title != nil, title: title, notePath: path, log: log)
     }
 }
