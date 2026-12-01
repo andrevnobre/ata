@@ -140,22 +140,38 @@ final class SystemRecorder {
     private var procID: AudioDeviceIOProcID?
     private(set) var writer: TrackWriter?
     private let ioQueue = DispatchQueue(label: "ata.system.io", qos: .userInitiated)
+    /// What the capture was set up for; if either changes mid-call, it's set up again.
+    private var outputDevice = AudioObjectID(kAudioObjectUnknown)
+    private var sampleRate: Float64 = 0
 
     func start(url: URL) throws {
         do {
             writer = try TrackWriter(url: url, channels: 2)
-            // Global stereo tap of every process; nothing excluded.
-            let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-            desc.uuid = tapUUID
-            desc.name = "ata"
-            desc.isPrivate = true
-            desc.muteBehavior = .unmuted
-            try check(AudioHardwareCreateProcessTap(desc, &tapID),
-                      "Creating the system audio tap (is 'System Audio Recording' allowed?)")
+            try createTap()
             try startDevice()
         } catch {
             stop()
             throw error
+        }
+    }
+
+    /// Global stereo tap of every process; nothing excluded. Its format is fixed when
+    /// it's created, so after the output changes it has to be created again.
+    private func createTap() throws {
+        tapUUID = UUID()
+        let desc = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+        desc.uuid = tapUUID
+        desc.name = "ata"
+        desc.isPrivate = true
+        desc.muteBehavior = .unmuted
+        try check(AudioHardwareCreateProcessTap(desc, &tapID),
+                  "Creating the system audio tap (is 'System Audio Recording' allowed?)")
+    }
+
+    private func destroyTap() {
+        if tapID != kAudioObjectUnknown {
+            AudioHardwareDestroyProcessTap(tapID)
+            tapID = AudioObjectID(kAudioObjectUnknown)
         }
     }
 
@@ -184,6 +200,17 @@ final class SystemRecorder {
 
         var asbd: AudioStreamBasicDescription = try getProperty(
             tapID, kAudioTapPropertyFormat, AudioStreamBasicDescription())
+        // The IO runs at the rate of the device that clocks the aggregate, which isn't
+        // always the tap's: Bluetooth headsets drop to 16–24 kHz in a call, and some
+        // apps switch the output to 44.1 kHz. Labeling those samples with the tap's
+        // rate plays the other people back faster or slower, at another pitch.
+        let rate: Float64 = (try? getProperty(aggregateID, kAudioDevicePropertyNominalSampleRate, Float64(0))) ?? 0
+        if rate > 0 && rate != asbd.mSampleRate {
+            log("system audio: tap says \(Int(asbd.mSampleRate)) Hz, device runs at \(Int(rate)) Hz; using the device's")
+            asbd.mSampleRate = rate
+        }
+        self.outputDevice = outputDevice
+        self.sampleRate = asbd.mSampleRate
         guard let format = AVAudioFormat(streamDescription: &asbd) else {
             throw RecorderError("unsupported system audio format")
         }
@@ -208,20 +235,33 @@ final class SystemRecorder {
         }
     }
 
+    /// True when the output device or its sample rate changed since capture started
+    /// (AirPods connected, a headset switched to call mode…): time to set it up again.
+    var formatChanged: Bool {
+        guard aggregateID != kAudioObjectUnknown else { return false }
+        let current: AudioObjectID? = try? getProperty(
+            AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultSystemOutputDevice,
+            AudioObjectID(kAudioObjectUnknown))
+        if let current, current != kAudioObjectUnknown, current != outputDevice { return true }
+        let rate: Float64 = (try? getProperty(aggregateID, kAudioDevicePropertyNominalSampleRate, Float64(0))) ?? 0
+        return rate > 0 && rate != sampleRate
+    }
+
     /// Called by the watchdog when no audio arrived for a while (e.g. the output device went away).
     func restart() {
-        log("system audio stalled; restarting on the current output device")
+        log("system audio stalled or its device changed; restarting on the current output device")
         stopDevice()
+        destroyTap()
         writer?.padToNow()
-        do { try startDevice() } catch { log("system audio restart failed: \(error.localizedDescription)") }
+        do {
+            try createTap()
+            try startDevice()
+        } catch { log("system audio restart failed: \(error.localizedDescription)") }
     }
 
     func stop() {
         stopDevice()
-        if tapID != kAudioObjectUnknown {
-            AudioHardwareDestroyProcessTap(tapID)
-            tapID = AudioObjectID(kAudioObjectUnknown)
-        }
+        destroyTap()
         writer?.close()
     }
 }
@@ -322,10 +362,13 @@ public final class MeetingRecorder {
             self?.control.asyncAfter(deadline: .now() + 0.5) { self?.mic.restart() }
         }
         let timer = DispatchSource.makeTimerSource(queue: control)
-        timer.schedule(deadline: .now() + 5, repeating: 2)
+        // Every second: a device that changed rate plays back wrong until it's caught.
+        timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            if (self.system.writer?.secondsSinceLastWrite ?? 0) > Self.stallSeconds { self.system.restart() }
+            if (self.system.writer?.secondsSinceLastWrite ?? 0) > Self.stallSeconds || self.system.formatChanged {
+                self.system.restart()
+            }
             if (self.mic.writer?.secondsSinceLastWrite ?? 0) > Self.stallSeconds { self.mic.restart() }
         }
         timer.resume()

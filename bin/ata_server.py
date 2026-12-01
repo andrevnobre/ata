@@ -779,6 +779,12 @@ class Handler(BaseHTTPRequestHandler):
                                          body.get("details", ""))}
         if route.startswith("person/"):
             return save_person(route[7:], body)
+        if route.startswith("meeting/") and route.endswith("/apagar"):
+            note = ata.MEETINGS / f"{route[8:-7]}.md"
+            if "/" in route[8:-7] or not note.exists():
+                raise KeyError("reunião não encontrada")
+            run_ata("apagar", str(note))
+            return {"ok": True}
         if route.startswith("meeting/") and route.endswith("/times"):
             slugs = body.get("times")
             set_meeting_teams(route[8:-6], [str(x) for x in slugs] if isinstance(slugs, list) else None)

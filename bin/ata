@@ -4,6 +4,8 @@
   ata ["optional title"]           record (Ctrl+C to stop), then process
   ata process <folder> [title]     (re)process an existing recording
   ata refresh <note.md>...         summarize a note again and update people/commitments/decisions
+  ata apagar <note.md>...          delete a meeting: its note, audio and every entry it left in the
+                                   second brain (files go to .ata/lixo/, so it can be undone by hand)
   ata name <note.md> <label> <name>   name a voice ("Pessoa 2" → "Marta"); ata learns it for next time
   ata briefing "Nome"              prepare a 1:1: open commitments, topics to pick up, questions
   ata briefing --time "Time"       where a team stands, across its meetings (and Jira/Confluence/Slack)
@@ -755,6 +757,39 @@ def file_note(when, minutes, summary, transcript, title_hint, stem, audio_rel):
     return title, note_path
 
 
+def delete_meeting(note_path):
+    """Remove a meeting from the second brain: its entries on people's pages and in
+    decisoes.md, its untouched open commitments (ticked, edited or detailed ones stay,
+    without the link), and its note, audio and voices, which go to .ata/lixo/<stem>/."""
+    note_path = Path(note_path).resolve()
+    if note_path.parent != MEETINGS.resolve() or not note_path.exists():
+        sys.exit(f"não é uma reunião do second brain: {note_path}")
+    stem = note_path.stem
+    link = f"[[reunioes/{stem}|"
+    for p in PEOPLE.glob("*.md"):
+        text = p.read_text()
+        if link not in text:
+            continue
+        head, sep, timeline = text.partition(TIMELINE)
+        if sep:
+            timeline = upsert_section(timeline.lstrip("\n"), "### ", stem, None).lstrip("\n")
+            p.write_text(head + TIMELINE + "\n\n" + timeline)
+    if DECISIONS.exists() and link in DECISIONS.read_text():
+        DECISIONS.write_text(upsert_section(DECISIONS.read_text(), "## ", stem, None))
+    if COMMITMENTS.exists() and link in COMMITMENTS.read_text():
+        update_commitments([], stem, dt.datetime.now())  # drops the untouched open ones
+        lines = COMMITMENTS.read_text().splitlines()
+        COMMITMENTS.write_text("\n".join(re.sub(rf" · \[\[reunioes/{re.escape(stem)}\|[^\]]*\]\]", "", l)
+                                         for l in lines) + "\n")
+    trash = BRAIN / ".ata" / "lixo" / stem
+    trash.mkdir(parents=True, exist_ok=True)
+    audio = frontmatter(note_path.read_text()).get("audio") or ""
+    for f in (note_path, MEETINGS / audio if audio else None, SPEAKERS / f"{stem}.json"):
+        if f and f.is_file():
+            shutil.move(str(f), str(trash / f.name))
+    return trash
+
+
 # ---------------------------------------------------------------- Jira & Confluence
 #
 # With ATA_ATLASSIAN=1, briefings and "Perguntar" let Claude read Jira and Confluence
@@ -1374,6 +1409,12 @@ def main():
             sys.exit('usage: ata name <note.md> "Pessoa 2" "Nome"')
         learned = rename_speaker(args[1], args[2], args[3])
         print(f"✓ {args[2]} → {args[3]}" + (" (voz guardada)" if learned else ""))
+        return
+    if args[:1] == ["apagar"]:
+        if len(args) < 2:
+            sys.exit("usage: ata apagar <note.md>...")
+        for note in args[1:]:
+            print(f"✓ apagada; ficheiros em {delete_meeting(note)}")
         return
     if args[:1] == ["refresh"]:
         if len(args) < 2:

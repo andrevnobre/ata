@@ -457,7 +457,8 @@ const views = {
           ${m.tipo ? ` · <span class="chip">${esc(m.tipo)}</span>` : ""}
           ${m.tags.map((t) => ` <span class="chip">#${esc(t)}</span>`).join("")}</div>
       </div>
-      <button class="btn" id="refresh" title="Voltar a resumir a partir da transcrição">Voltar a resumir</button></div>
+      <div class="row"><button class="btn link danger" id="delete-meeting" title="Apagar a reunião e o que deixou no second brain">Apagar</button>
+      <button class="btn" id="refresh" title="Voltar a resumir a partir da transcrição">Voltar a resumir</button></div></div>
       ${m.audio ? `<div class="player"><audio id="audio" controls preload="metadata" src="/audio/${encodeURIComponent(m.audio.split("/").pop())}"></audio></div>` : ""}
       <div class="grid2">
         <section>
@@ -501,6 +502,12 @@ const views = {
         </section>
       </div></div>`;
 
+    $("#delete-meeting").onclick = async (ev) => {
+      if (!confirm(`Apagar “${m.titulo}”?\n\nSai a nota, o áudio, as entradas nas páginas das pessoas, as decisões e os compromissos por fazer que vieram dela (os que marcaste ou editaste ficam). Os ficheiros vão para .ata/lixo/.`)) return;
+      const done = busy(ev.currentTarget, "A apagar…");
+      try { await api(`meeting/${stem}/apagar`, {}); toast("Reunião apagada"); location.hash = "#/reunioes"; }
+      catch (e) { done(); toast(e.message, true); }
+    };
     const setTeams = async (times) => {
       try { await api(`meeting/${stem}/times`, { times }); route(); } catch (e) { toast(e.message, true); }
     };
