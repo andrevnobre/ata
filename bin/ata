@@ -582,7 +582,8 @@ def people():
     for path in sorted(PEOPLE.glob("*.md")):
         fm = frontmatter(path.read_text())
         aliases = fm.get("aliases") if isinstance(fm.get("aliases"), list) else []
-        found.append({"nome": fm.get("nome") or path.stem, "aliases": aliases, "path": path})
+        found.append({"nome": fm.get("nome") or path.stem, "aliases": aliases, "path": path,
+                      "email": str(fm.get("email") or "").strip().lower()})
     return found
 
 
@@ -592,6 +593,10 @@ def is_owner(name):
 
 
 def find_person(name, known):
+    """By name, any alias, or email (calendar invitees come with an email)."""
+    if "@" in name:
+        email = name.strip().lower().removeprefix("mailto:")
+        return next((p for p in known if p.get("email") == email), None)
     key = slugify(name)
     for p in known:
         if key in {slugify(p["nome"]), *(slugify(a) for a in p["aliases"])}:
@@ -626,7 +631,7 @@ def update_person(name, notes, stem, title, when, known):
         path.write_text(PERSON_TEMPLATE.format(
             name=json.dumps(name, ensure_ascii=False), title=name,
             date=f"{when:%Y-%m-%d}", timeline=TIMELINE))
-        known.append({"nome": name, "aliases": [], "path": path})
+        known.append({"nome": name, "aliases": [], "path": path, "email": ""})
         person = known[-1]
     path = person["path"]
     text = path.read_text()

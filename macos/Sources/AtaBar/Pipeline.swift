@@ -3,10 +3,33 @@
 
 import Foundation
 
+/// ~/.config/ata/env (KEY=VALUE lines), shared with the `ata` script. A GUI app
+/// doesn't see the shell's environment, so this file is where settings live.
+enum Config {
+    static var values: [String: String] {
+        let file = Paths.home.appendingPathComponent(".config/ata/env")
+        var out: [String: String] = [:]
+        for line in ((try? String(contentsOf: file, encoding: .utf8)) ?? "").split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.hasPrefix("#"), let eq = trimmed.firstIndex(of: "=") else { continue }
+            let key = trimmed[..<eq].trimmingCharacters(in: .whitespaces)
+            let value = trimmed[trimmed.index(after: eq)...].trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+            out[key] = value
+        }
+        return out
+    }
+
+    static func value(_ key: String) -> String? {
+        ProcessInfo.processInfo.environment[key] ?? values[key]
+    }
+}
+
 enum Paths {
     static let home = URL(fileURLWithPath: NSHomeDirectory())
     static var brain: URL {
-        if let custom = ProcessInfo.processInfo.environment["ATA_BRAIN"] { return URL(fileURLWithPath: custom) }
+        if let custom = Config.value("ATA_BRAIN"), !custom.isEmpty {
+            return URL(fileURLWithPath: (custom as NSString).expandingTildeInPath)
+        }
         return home.appendingPathComponent("second-brain")
     }
     static var meetings: URL { brain.appendingPathComponent("reunioes") }
@@ -30,6 +53,29 @@ struct PipelineResult {
 }
 
 enum Pipeline {
+    /// GUI apps get a minimal PATH; ffmpeg, whisper-cli and claude live in these.
+    static func environment() -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = ["/opt/homebrew/bin", "/usr/local/bin", Paths.home.appendingPathComponent(".local/bin").path,
+                       "/usr/bin", "/bin", "/usr/sbin", "/sbin"].joined(separator: ":")
+        env["PYTHONUNBUFFERED"] = "1"
+        return env
+    }
+
+    /// Run `ata <args>` and wait; for short jobs like briefings. Call off the main thread.
+    @discardableResult
+    static func runAta(_ args: [String]) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: Paths.script)
+        process.arguments = args
+        process.environment = environment()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
     /// Blocking; call off the main thread.
     static func run(folder: URL, summary: Bool) -> PipelineResult {
         try? FileManager.default.createDirectory(at: Paths.logs, withIntermediateDirectories: true)
@@ -43,12 +89,7 @@ enum Pipeline {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: Paths.script)
         process.arguments = ["process", folder.path] + (summary ? [] : ["--no-summary"])
-        var env = ProcessInfo.processInfo.environment
-        // GUI apps get a minimal PATH; ffmpeg, whisper-cli and claude live in these.
-        env["PATH"] = ["/opt/homebrew/bin", "/usr/local/bin", Paths.home.appendingPathComponent(".local/bin").path,
-                       "/usr/bin", "/bin", "/usr/sbin", "/sbin"].joined(separator: ":")
-        env["PYTHONUNBUFFERED"] = "1"
-        process.environment = env
+        process.environment = environment()
         process.standardOutput = handle
         process.standardError = handle
 

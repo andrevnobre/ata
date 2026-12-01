@@ -380,6 +380,12 @@ class Handler(BaseHTTPRequestHandler):
                 m = re.match(r"<!-- (.*?) -->\n# [^\n]*\n\n", raw)
                 data["briefing"] = {"quando": m.group(1) if m else "", "texto": raw[m.end():] if m else raw}
             return data
+        if route == "match":  # calendar invitee -> person page
+            for q_ in q.get("q", []):
+                p = ata.find_person(q_, ata.people())
+                if p:
+                    return {"slug": p["path"].stem}
+            raise KeyError("pessoa desconhecida")
         if route == "search":
             return search((q.get("q") or [""])[0])
         raise KeyError("rota desconhecida")

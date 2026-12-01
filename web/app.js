@@ -400,6 +400,17 @@ const views = {
     };
   },
 
+  // #/quem?q=email&q=name: opened by the app from a calendar event
+  async quem(_, params) {
+    try {
+      const r = await api("match?" + params.getAll("q").map((q) => "q=" + encodeURIComponent(q)).join("&"));
+      location.replace("#/pessoa/" + encodeURIComponent(r.slug));
+    } catch {
+      location.replace("#/");
+      toast("Ainda não conheço esta pessoa: aparece depois da primeira reunião gravada.");
+    }
+  },
+
   async procurar(_, params) {
     const q = params.get("q") || "";
     $("#search").value = q;

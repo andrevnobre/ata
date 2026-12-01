@@ -12,6 +12,8 @@
 	<key>LSMinimumSystemVersion</key><string>14.2</string>
 	<key>LSUIElement</key><true/>
 	<key>NSMicrophoneUsageDescription</key><string>O Ata grava o seu microfone durante as reuniões.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key><string>O Ata usa o calendário para saber que reunião está a gravar, quem foi convidado, e para preparar um briefing antes das 1:1.</string>
+	<key>NSCalendarsUsageDescription</key><string>O Ata usa o calendário para saber que reunião está a gravar e quem foi convidado.</string>
 	<key>NSAudioCaptureUsageDescription</key><string>O Ata grava o áudio das outras pessoas na chamada (Zoom, Meet, Teams…).</string>
 	<key>NSAppleEventsUsageDescription</key><string>O Ata abre o Terminal para conversar com o Claude sobre as suas reuniões.</string>
 	<key>CFBundleURLTypes</key>

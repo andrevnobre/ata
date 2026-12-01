@@ -8,13 +8,16 @@ private enum Notif {
     static let ended = "ENDED"
     static let done = "DONE"
     static let failed = "FAILED"
+    static let briefing = "BRIEFING"
     static let recordAction = "RECORD"
     static let stopAction = "STOP"
+    static let briefingAction = "SHOW_BRIEFING"
 }
 
 private enum Defaults {
     static let summary = "summary"
     static let suggest = "suggest"
+    static let calendar = "calendar"
 }
 
 @MainActor
@@ -23,6 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private let menu = NSMenu()
     private let detector = MeetingDetector()
     private let processingQueue = DispatchQueue(label: "ata.pipeline")
+    private let brainWindow = BrainWindow()
+    private let calendar = CalendarWatcher()
 
     private var recorder: MeetingRecorder?
     private var tick: Timer?
@@ -39,6 +44,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         get { UserDefaults.standard.object(forKey: Defaults.suggest) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: Defaults.suggest) }
     }
+    private var calendarEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: Defaults.calendar) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: Defaults.calendar) }
+    }
 
     // MARK: Lifecycle
 
@@ -49,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         menu.delegate = self
         menu.autoenablesItems = false
         refreshStatus()
+        installMainMenu()
 
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -59,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             UNNotificationCategory(identifier: Notif.ended,
                                    actions: [UNNotificationAction(identifier: Notif.stopAction, title: "Parar e processar")],
                                    intentIdentifiers: []),
+            UNNotificationCategory(identifier: Notif.briefing,
+                                   actions: [UNNotificationAction(identifier: Notif.briefingAction, title: "Ver briefing"),
+                                             UNNotificationAction(identifier: Notif.recordAction, title: "Gravar")],
+                                   intentIdentifiers: []),
         ])
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
 
@@ -66,6 +80,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             MainActor.assumeIsolated { self?.micAppsChanged(apps) }
         }
         detector.start()
+
+        calendar.onUpcoming = { [weak self] meeting in self?.upcoming(meeting) }
+        if calendarEnabled { calendar.start() }
     }
 
     /// ata://record, ata://stop, ata://toggle, ata://process-pending (for Raycast, Shortcuts, scripts).
@@ -76,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             case "stop": stopRecording()
             case "toggle": recorder == nil ? startRecording() : stopRecording()
             case "process-pending": pendingRecordings().forEach { process(folder: $0) }
+            case "open": brainWindow.show(route: url.fragment.map { "#" + $0 })
             default: NSLog("ata: unknown URL %@", url.absoluteString)
             }
         }
@@ -84,7 +102,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     func applicationWillTerminate(_ notification: Notification) {
         // Keep the audio; it shows up under "pending recordings" on next launch.
         recorder?.stop()
+        brainWindow.stopServer()
     }
+
+    /// Closing the window keeps the app running in the menu bar.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     // MARK: Recording
 
@@ -110,11 +132,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
             recorder = rec
             NSLog("ata: recording to %@", folder.path)
+            if calendarEnabled, let meeting = calendar.current() {
+                writeMeta(meeting, to: folder)
+            }
             callSeenWhileRecording = !micApps.isEmpty
             endedNotified = false
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Notif.suggest])
-            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.refreshStatus() }
+            let timer = Timer(timeInterval: 1, repeats: true) { _ in  // the app delegate lives as long as the app
+                MainActor.assumeIsolated { self.refreshStatus() }
             }
             RunLoop.main.add(timer, forMode: .common)
             tick = timer
@@ -138,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         inFlight.insert(folder.lastPathComponent)
         refreshStatus()
         let summary = summaryEnabled
-        processingQueue.async {
+        processingQueue.async { [weak self] in
             let result = Pipeline.run(folder: folder, summary: summary)
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
@@ -149,6 +174,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 }
             }
         }
+    }
+
+    /// The calendar event being recorded: the pipeline uses its title and invitees.
+    private func writeMeta(_ meeting: CalendarMeeting, to folder: URL) {
+        let meta: [String: Any] = [
+            "title": meeting.title,
+            "attendees": meeting.others.map { $0.name },
+            "emails": meeting.others.compactMap { $0.email },
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted]) {
+            try? data.write(to: folder.appendingPathComponent("meta.json"))
+        }
+    }
+
+    // MARK: Calendar
+
+    /// A meeting starts in a few minutes. For 1:1s, prepare the briefing first so it's
+    /// ready when the notification is clicked.
+    private func upcoming(_ meeting: CalendarMeeting) {
+        guard meeting.isOneOnOne, let person = meeting.others.first else { return }
+        let time = meeting.start.formatted(date: .omitted, time: .shortened)
+        let queries = [person.email, person.name].compactMap { $0 }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let ready = queries.contains { Pipeline.runAta(["briefing", $0]) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.notify(id: "briefing-\(meeting.id)", category: Notif.briefing,
+                                 title: "1:1 com \(person.name) às \(time)",
+                                 body: ready ? "O briefing está pronto. Clique para o ver."
+                                             : "Clique para ver o que tem sobre \(person.name).",
+                                 info: ["route": Self.personRoute(queries)])
+                }
+            }
+        }
+    }
+
+    private static func personRoute(_ queries: [String]) -> String {
+        "#/quem?" + queries.map { "q=" + ($0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") }
+            .joined(separator: "&")
     }
 
     private func pendingRecordings() -> [URL] {
@@ -229,13 +293,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let category = response.notification.request.content.categoryIdentifier
         let action = response.actionIdentifier
         let path = response.notification.request.content.userInfo["path"] as? String
+        let route = response.notification.request.content.userInfo["route"] as? String
         await MainActor.run {
             switch category {
+            case Notif.briefing where action == Notif.recordAction:
+                startRecording()
+            case Notif.briefing:
+                brainWindow.show(route: route)
             case Notif.suggest where action == Notif.recordAction || action == UNNotificationDefaultActionIdentifier:
                 startRecording()
             case Notif.ended where action == Notif.stopAction || action == UNNotificationDefaultActionIdentifier:
                 stopRecording()
-            case Notif.done, Notif.failed:
+            case Notif.done:
+                if let path { openNote(URL(fileURLWithPath: path)) }
+            case Notif.failed:
                 if let path { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
             default:
                 break
@@ -308,6 +379,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
 
         menu.addItem(.separator())
+        menu.addItem(item("Abrir o Ata", key: "o") { [weak self] in self?.brainWindow.show() })
+        if calendarEnabled, let next = calendar.next() {
+            let time = next.start.formatted(date: .omitted, time: .shortened)
+            let label = "Próxima: \(time) · \(next.title)"
+            if next.isOneOnOne, let person = next.others.first {
+                let route = Self.personRoute([person.email, person.name].compactMap { $0 })
+                menu.addItem(item(label + " (ver pessoa)") { [weak self] in self?.brainWindow.show(route: route) })
+            } else {
+                menu.addItem(disabled(label))
+            }
+        }
         let recent = NSMenuItem(title: "Reuniões recentes", action: nil, keyEquivalent: "")
         recent.submenu = recentMeetingsMenu()
         menu.addItem(recent)
@@ -323,6 +405,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         })
         menu.addItem(toggle("Sugerir gravação quando uma app usa o microfone", on: suggestEnabled) { [weak self] in
             self?.suggestEnabled.toggle()
+        })
+        menu.addItem(toggle("Usar o calendário (briefing antes das 1:1)", on: calendarEnabled) { [weak self] in
+            guard let self else { return }
+            self.calendarEnabled.toggle()
+            self.calendarEnabled ? self.calendar.start() : self.calendar.stop()
         })
         menu.addItem(toggle("Abrir ao iniciar sessão", on: SMAppService.mainApp.status == .enabled) { [weak self] in
             self?.toggleLoginItem()
@@ -344,7 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             .prefix(12)
         if notes.isEmpty { submenu.addItem(disabled("Ainda não há reuniões")) }
         for note in notes {
-            submenu.addItem(item(Self.menuLabel(for: note)) { NSWorkspace.shared.open(note) })
+            submenu.addItem(item(Self.menuLabel(for: note)) { [weak self] in self?.openNote(note) })
         }
         return submenu
     }
@@ -364,6 +451,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             label += " · " + title
         }
         return label
+    }
+
+    /// A meeting note opens in the window (summary, transcript, audio); anything else in Finder's default app.
+    private func openNote(_ note: URL) {
+        if note.pathExtension == "md", note.deletingLastPathComponent().standardizedFileURL == Paths.meetings.standardizedFileURL {
+            let stem = note.deletingPathExtension().lastPathComponent
+            brainWindow.show(route: "#/reuniao/" + (stem.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? stem))
+        } else {
+            NSWorkspace.shared.open(note)
+        }
     }
 
     private func openClaude() {
