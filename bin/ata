@@ -746,6 +746,10 @@ def update_brain(summary, stem, title, when):
 def file_note(when, minutes, summary, transcript, title_hint, stem, audio_rel):
     title, note = build_note(when, minutes, summary, transcript, title_hint, audio_rel)
     note_path = MEETINGS / f"{stem}.md"
+    if note_path.exists():  # re-summarizing: keep the teams linked by hand
+        kept = re.search(r"(?m)^times: .*$", note_path.read_text().partition("\n---\n")[0])
+        if kept:
+            note = note.replace("\n---\n", f"\n{kept.group(0)}\n---\n", 1)
     note_path.write_text(note)
     update_brain(summary, stem, title, when)
     return title, note_path
@@ -884,7 +888,8 @@ NOTAS:
 # lives elsewhere (Jira project keys, Confluence spaces, Slack channels). Meetings
 # aren't tagged by hand: a meeting belongs to a team when its title names the team,
 # or when the team's members are most of the people in it (a 1:1 with a member
-# counts), so it stays right as members change.
+# counts), so it stays right as members change. A meeting can also be linked by hand
+# (`times: [...]` in its frontmatter, `[]` for none), which overrides the rule.
 
 TEAM_TEMPLATE = """---
 nome: {name}
@@ -937,8 +942,12 @@ def team_member_keys(team, known):
     return keys
 
 
-def meeting_teams(participants, title, known_teams, known):
-    """The teams a meeting belongs to (see the comment above)."""
+def meeting_teams(participants, title, known_teams, known, explicit=None):
+    """The teams a meeting belongs to (see the comment above). `explicit` is the
+    meeting's own `times:` list, set by hand: when there is one, it wins."""
+    if isinstance(explicit, list):
+        chosen = {slugify(str(x)) for x in explicit}
+        return [t for t in known_teams if t["slug"] in chosen]
     others = [slugify(p) for p in participants if isinstance(p, str) and not is_owner(p)]
     title_key = f"-{slugify(title or '')}-"
     out = []
@@ -961,7 +970,7 @@ def team_meetings(team, known_teams=None, known=None):
         text = note.read_text()
         fm = frontmatter(text)
         parts = fm.get("participantes") if isinstance(fm.get("participantes"), list) else []
-        if any(t["slug"] == team["slug"] for t in meeting_teams(parts, fm.get("titulo"), known_teams, known)):
+        if any(t["slug"] == team["slug"] for t in meeting_teams(parts, fm.get("titulo"), known_teams, known, fm.get("times"))):
             out.append((note.stem, fm, text))
     return out
 

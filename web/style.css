@@ -251,3 +251,5 @@ input[type=time] { border: 1px solid var(--line); background: var(--panel); bord
 .matrix a { text-decoration: none; }
 .matrix a:hover { color: var(--accent); }
 .matrix tbody tr:hover { background: var(--chip); }
+a.chip { text-decoration: none; }
+a.chip:hover { filter: brightness(1.15); }

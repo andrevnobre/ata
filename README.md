@@ -76,7 +76,9 @@ browser gets an `.ics`. Re-summarizing a meeting keeps edited, ticked and detail
 
 **Teams:** create one in *Times*, add its members and where it works (Jira project keys, Confluence
 spaces, Slack channels). A meeting belongs to a team when its title names it or when the team's
-members are most of the people in it (a 1:1 with a member counts), so nothing needs tagging. The team
+members are most of the people in it (a 1:1 with a member counts), so nothing needs tagging; you can
+also link or unlink a meeting by hand (on the meeting page, or "Ligar uma reunião" on the team's), which
+is kept as `times: [...]` in the note and survives re-summarizing. The team
 page gathers its meetings, open commitments and decisions; *Ponto de situação* (or
 `ata briefing --time "Checkout"`) has Claude write where the team stands, reading the team's Jira
 projects, Confluence spaces and Slack channels when those are enabled.

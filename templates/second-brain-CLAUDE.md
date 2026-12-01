@@ -22,7 +22,8 @@ para fazer perguntas sobre o conteúdo.
   lado com o texto: lê esse. Adicionam-se na janela ou com `ata anexar "Nome" <ficheiro>`.
 - `times/<nome>.md`: um time. Frontmatter `nome`, `membros` (nomes como em `pessoas/`), `aliases`,
   `jira` (chaves de projeto), `confluence` (espaços), `slack` (canais); secção "Notas" à mão. Uma
-  reunião é do time se o título o nomeia ou se os membros são a maioria dos participantes.
+  reunião é do time se o título o nomeia ou se os membros são a maioria dos participantes, a não ser
+  que a nota tenha `times: [...]` no frontmatter (escolhido à mão; `[]` = nenhum time).
 - `compromissos.md`: checklist de quem se comprometeu com o quê, com prazo e ligação à reunião.
   As linhas indentadas por baixo de um item são a descrição dele (e "📅 …" diz que está no calendário).
   É aqui que se marca `[x]` quando algo fica feito (a fonte de verdade, não as notas).

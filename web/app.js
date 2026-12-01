@@ -234,6 +234,7 @@ const views = {
         <section>
           <h2>Reuniões do time</h2>
           ${meetingList(t.reunioes)}
+          <div class="row" style="margin-top:8px"><select id="link-meeting" style="max-width:100%"><option value="">Ligar uma reunião a este time…</option></select></div>
           <h2>Compromissos em aberto</h2>
           ${commitmentList(open)}
           ${t.decisoes.length ? `<h2>Decisões</h2>${t.decisoes.slice(0, 8).map((d) => `
@@ -266,6 +267,17 @@ const views = {
         </section>
       </div></div>`;
     bindCommitments();
+    api("meetings").then((all) => {
+      const others = all.filter((m) => !m.times.some((x) => x.slug === slug)).slice(0, 60);
+      $("#link-meeting").innerHTML = `<option value="">Ligar uma reunião a este time…</option>` + others.map((m) =>
+        `<option value="${esc(m.stem)}">${esc(fmtDate(m.data))} · ${esc(m.titulo)}</option>`).join("");
+      $("#link-meeting").onchange = async (e) => {
+        const m = others.find((x) => x.stem === e.target.value);
+        if (!m) return;
+        try { await api(`meeting/${m.stem}/times`, { times: [...m.times.map((x) => x.slug), slug] }); route(); }
+        catch (err) { toast(err.message, true); }
+      };
+    });
     const split = (id) => $("#" + id).value.split(",").map((x) => x.trim()).filter(Boolean);
     const saveMembers = async (membros) => {
       try { await api("team/" + slug, { membros }); route(); } catch (e) { toast(e.message, true); }
@@ -473,13 +485,32 @@ const views = {
               </div>`).join("")}
             <datalist id="people-list"></datalist>`
             : `<p class="muted small">Esta reunião não tem vozes separadas.</p>`}
-          ${m.times?.length ? `<h2>Times</h2><div class="row">${m.times.map((t) =>
-            `<a class="chip accent" href="#/time/${encodeURIComponent(t.slug)}">${esc(t.nome)}</a>`).join("")}</div>` : ""}
+          ${m.todos_times?.length ? `<h2>Times</h2>
+            <div class="row" id="meeting-teams">${m.times.map((t) => `<span class="chip member accent">
+              <a href="#/time/${encodeURIComponent(t.slug)}">${esc(t.nome)}</a>
+              <button class="btn link" data-unlink="${esc(t.slug)}" title="Desligar do time">✕</button></span>`).join("")
+              || `<span class="muted small">Nenhum.</span>`}</div>
+            <div class="row" style="margin-top:8px">
+              ${m.todos_times.some((t) => !m.times.some((x) => x.slug === t.slug)) ? `<select id="link-team"><option value="">Ligar a um time…</option>${m.todos_times
+                .filter((t) => !m.times.some((x) => x.slug === t.slug)).map((t) => `<option value="${esc(t.slug)}">${esc(t.nome)}</option>`).join("")}</select>` : ""}
+              <span class="muted small">${m.times_manual ? `escolhido à mão · <button class="btn link" id="auto-teams">voltar ao automático</button>`
+                : "automático: pelo título e pelos participantes"}</span>
+            </div>` : ""}
           ${m.participantes.length ? `<h2>Participantes</h2><div class="row">${m.participantes.map((p) =>
             m.pessoas[p] ? `<a class="chip" href="#/pessoa/${encodeURIComponent(m.pessoas[p])}">${esc(p)}</a>` : `<span class="chip">${esc(p)}</span>`).join("")}</div>` : ""}
         </section>
       </div></div>`;
 
+    const setTeams = async (times) => {
+      try { await api(`meeting/${stem}/times`, { times }); route(); } catch (e) { toast(e.message, true); }
+    };
+    const current = (m.times || []).map((t) => t.slug);
+    if ($("#link-team")) $("#link-team").onchange = (e) => e.target.value && setTeams([...current, e.target.value]);
+    if ($("#meeting-teams")) $("#meeting-teams").onclick = (e) => {
+      const b = e.target.closest("[data-unlink]");
+      if (b) setTeams(current.filter((x) => x !== b.dataset.unlink));
+    };
+    if ($("#auto-teams")) $("#auto-teams").onclick = () => setTeams(null);
     const audio = $("#audio");
     app.querySelectorAll("[data-seek]").forEach((el) => el.onclick = () => {
       if (!audio) return;
@@ -529,15 +560,26 @@ const views = {
   async reunioes() {
     const ms = await api("meetings");
     const tipos = [...new Set(ms.map((m) => m.tipo).filter(Boolean))];
+    const teams = [...new Map(ms.flatMap((m) => m.times).map((t) => [t.slug, t])).values()];
+    let tipo = "", team = "";
     app.innerHTML = `<div class="page"><h1>Reuniões</h1>
-      <div class="tabs" id="tabs"><button class="on" data-t="">Todas</button>${tipos.map((t) => `<button data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+      <div class="row">
+        <div class="tabs" id="tabs"><button class="on" data-t="">Todas</button>${tipos.map((t) => `<button data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+        <span class="spacer"></span>
+        ${teams.length ? `<select id="team-filter"><option value="">Todos os times</option>${teams.map((t) =>
+          `<option value="${esc(t.slug)}">${esc(t.nome)}</option>`).join("")}<option value="-">Sem time</option></select>` : ""}
+      </div>
       <div id="list">${meetingList(ms)}</div></div>`;
+    const render = () => $("#list").innerHTML = meetingList(ms.filter((m) => (!tipo || m.tipo === tipo) &&
+      (!team || (team === "-" ? !m.times.length : m.times.some((t) => t.slug === team)))));
     $("#tabs").onclick = (e) => {
       const b = e.target.closest("button");
       if (!b) return;
       $("#tabs").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
-      $("#list").innerHTML = meetingList(ms.filter((m) => !b.dataset.t || m.tipo === b.dataset.t));
+      tipo = b.dataset.t;
+      render();
     };
+    if ($("#team-filter")) $("#team-filter").onchange = (e) => { team = e.target.value; render(); };
   },
 
   async compromissos() {
@@ -715,6 +757,7 @@ function meetingList(ms) {
     <div class="item"><div class="body">
       <a class="title" href="#/reuniao/${encodeURIComponent(m.stem)}">${esc(m.titulo)}</a>
       ${m.tipo ? `<span class="chip">${esc(m.tipo)}</span>` : ""}
+      ${(m.times || []).map((t) => `<a class="chip accent" href="#/time/${encodeURIComponent(t.slug)}">${esc(t.nome)}</a>`).join(" ")}
       <div class="meta">${fmtDate(m.data)} · ${m.duracao_min} min${m.participantes.length ? " · " + esc(m.participantes.join(", ")) : ""}</div>
     </div></div>`).join("")}</div>`;
 }

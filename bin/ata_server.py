@@ -68,13 +68,34 @@ def meeting_summary(path):
         "duracao_min": fm.get("duracao_min") or 0,
         "participantes": fm.get("participantes") if isinstance(fm.get("participantes"), list) else [],
         "tags": fm.get("tags") if isinstance(fm.get("tags"), list) else [],
+        "times_manual": fm.get("times") if isinstance(fm.get("times"), list) else None,
         "resumo": sec.get("Resumo", ""),
     }
 
 
-def meetings():
-    return sorted((meeting_summary(p) for p in ata.MEETINGS.glob("*.md")),
-                  key=lambda m: m["stem"], reverse=True)
+def meetings(with_teams=False):
+    ms = sorted((meeting_summary(p) for p in ata.MEETINGS.glob("*.md")), key=lambda m: m["stem"], reverse=True)
+    if with_teams:
+        known, known_teams = ata.people(), ata.teams()
+        for m in ms:
+            m["times"] = [{"slug": t["slug"], "nome": t["nome"]} for t in
+                          ata.meeting_teams(m["participantes"], m["titulo"], known_teams, known, m["times_manual"])]
+    return ms
+
+
+def set_meeting_teams(stem, slugs):
+    """Link a meeting to teams by hand (a list, [] = none), or back to automatic (None)."""
+    note = ata.MEETINGS / f"{stem}.md"
+    if "/" in stem or not note.exists():
+        raise KeyError("reunião não encontrada")
+    known = {t["slug"] for t in ata.teams()}
+    with LOCK:
+        text = note.read_text()
+        head, sep, body = text.partition("\n---\n")
+        head = re.sub(r"(?m)^times: .*\n?", "", head).rstrip("\n")
+        if slugs is not None:
+            head += "\ntimes: " + ata.yaml_list([s for s in dict.fromkeys(slugs) if s in known])
+        note.write_text(head + sep + body)
 
 
 COMMITMENT = re.compile(
@@ -578,7 +599,7 @@ class Handler(BaseHTTPRequestHandler):
                     "atrasados": sum(1 for c in all_c if c["overdue"]),
                     "reunioes": ms[:5]}
         if route == "meetings":
-            return meetings()
+            return meetings(with_teams=True)
         if route.startswith("meeting/"):
             stem = route[8:]
             f = ata.MEETINGS / f"{stem}.md"
@@ -596,8 +617,10 @@ class Handler(BaseHTTPRequestHandler):
                 if re.fullmatch(r"Pessoa \d+", label) and label not in voices:
                     data["falantes"].append({"label": label, "source": "sem-voz"})
             known = ata.people()
-            data["times"] = [{"slug": t["slug"], "nome": t["nome"]}
-                             for t in ata.meeting_teams(data["participantes"], data["titulo"], ata.teams(), known)]
+            all_teams = ata.teams()
+            data["times"] = [{"slug": t["slug"], "nome": t["nome"]} for t in
+                             ata.meeting_teams(data["participantes"], data["titulo"], all_teams, known, data["times_manual"])]
+            data["todos_times"] = [{"slug": t["slug"], "nome": t["nome"]} for t in all_teams]
             data["pessoas"] = {who: ata.find_person(who, known)["path"].stem
                                for who in {l["who"] for l in data["transcricao"]} | set(data["participantes"])
                                if ata.find_person(who, known)}
@@ -756,6 +779,10 @@ class Handler(BaseHTTPRequestHandler):
                                          body.get("details", ""))}
         if route.startswith("person/"):
             return save_person(route[7:], body)
+        if route.startswith("meeting/") and route.endswith("/times"):
+            slugs = body.get("times")
+            set_meeting_teams(route[8:-6], [str(x) for x in slugs] if isinstance(slugs, list) else None)
+            return {"ok": True}
         if route == "teams/membership":
             set_membership(body.get("pessoa", ""), body.get("time", ""), bool(body.get("membro")))
             return {"ok": True}
