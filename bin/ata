@@ -24,6 +24,7 @@ the menu bar app doesn't see your shell's environment, so prefer the file):
   ATA_VOICE_THRESHOLD    how similar a voice must be to a known one to be named (default 0.6)
   ATA_ATLASSIAN          1 = briefings and questions can read Jira/Confluence (Atlassian MCP)
   ATA_SLACK              1 = briefings and questions can read Slack (the claude.ai Slack connector)
+  ATA_GOOGLE             1 = questions can read Google Drive and Google Docs (claude.ai connectors)
   ATA_CLAUDE_CONFIG_DIR  Claude Code profile to use (e.g. ~/.claude-work for a company account)
 """
 
@@ -783,6 +784,21 @@ não encontrarem a pessoa, diz isso numa linha e segue.
 """
 
 
+# ---------------------------------------------------------------- Google Drive & Docs
+#
+# With ATA_GOOGLE=1, Claude can open the Google Docs/Drive files linked from meetings,
+# Slack or Jira (e.g. "review this doc"). Read tools only: never create, copy, edit,
+# share, trash or ask for access to a file.
+
+GOOGLE = os.environ.get("ATA_GOOGLE", "0") == "1"
+GOOGLE_READ_TOOLS = {
+    "claude_ai_Google_Drive": ["read_file_content", "download_file_content", "get_file_metadata", "search_files",
+                               "list_recent_files", "list_file_revisions", "list_shared_drives",
+                               "get_shared_drive_metadata", "get_file_permissions"],
+    "claude_ai_Google_Docs": ["read_doc"],
+}
+
+
 # Which Claude account ata uses: ATA_CLAUDE_CONFIG_DIR points `claude` at another
 # profile (e.g. ~/.claude-work logged in with the company account), so work meetings
 # and Jira/Confluence go through the company's Claude, not a personal one.
@@ -797,13 +813,15 @@ def claude_env():
 
 
 def claude_cmd(*tools):
-    """`claude -p` with the given tools allowed, plus the Atlassian/Slack read tools when enabled."""
+    """`claude -p` with the given tools allowed, plus the Atlassian/Slack/Google read tools when enabled."""
     allowed = list(tools)
     if ATLASSIAN:
         allowed += [f"mcp__{server}__{tool}" for server in ATLASSIAN_SERVERS for tool in ATLASSIAN_READ_TOOLS]
     if SLACK:
         allowed += [f"mcp__{server}__{tool}" for server in SLACK_SERVERS for tool in SLACK_READ_TOOLS]
-    if ATLASSIAN or SLACK:
+    if GOOGLE:
+        allowed += [f"mcp__{server}__{tool}" for server, names in GOOGLE_READ_TOOLS.items() for tool in names]
+    if ATLASSIAN or SLACK or GOOGLE:
         allowed.append("ToolSearch")  # in `claude -p`, MCP tools are loaded on demand through it
     return ["claude", "-p", "--model", "sonnet"] + (["--allowedTools", *allowed] if allowed else [])
 

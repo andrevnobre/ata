@@ -264,6 +264,9 @@ def ask(question, session=None):
         if ata.SLACK:
             question += ("\n\n(Podes ler o Slack da empresa — canais e mensagens diretas — se ajudar a "
                          "responder; nunca envies, agendes ou reajas a mensagens.)")
+        if ata.GOOGLE:
+            question += ("\n\n(Podes ler ficheiros do Google Drive e Google Docs, por exemplo os que vêm em "
+                         "ligações; só ler, nunca editar, partilhar ou pedir acesso.)")
     out = subprocess.run(cmd, env=ata.claude_env(), input=question, capture_output=True, text=True,
                          timeout=900, cwd=str(ata.BRAIN))
     if out.returncode != 0 or not out.stdout.strip():
