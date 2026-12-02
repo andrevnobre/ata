@@ -316,7 +316,7 @@ final class MicRecorder {
 
 // MARK: - Public API
 
-public final class MeetingRecorder {
+public final class MeetingRecorder: @unchecked Sendable {  // state changes go through `control`
     public let folder: URL
     public private(set) var startedAt: Date?
     private let system = SystemRecorder()
@@ -375,15 +375,33 @@ public final class MeetingRecorder {
         watchdog = timer
     }
 
-    public func stop() {
-        control.sync {
+    /// Stops capture and finalizes both WAV files. Blocks for up to `timeout`, so don't
+    /// call it on the main thread.
+    ///
+    /// Core Audio can hang while a device is in flux (seen: AVAudioEngine.inputNode
+    /// spinning forever in a microphone restart after the call ended). The teardown runs
+    /// on the control queue behind such a restart; if it doesn't finish in time, the
+    /// files are closed anyway, so the recording is still usable, and the stuck queue is
+    /// left behind. Returns false in that case.
+    @discardableResult
+    public func stop(timeout: TimeInterval = 5) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        control.async { [self] in
             watchdog?.cancel()
             watchdog = nil
             mic.onConfigurationChange = nil
             mic.stop()
             system.stop()
+            done.signal()
+        }
+        let finished = done.wait(timeout: .now() + timeout) == .success
+        if !finished {
+            log("audio teardown didn't finish in \(Int(timeout))s (Core Audio stuck); closing the files anyway")
+            mic.writer?.close()
+            system.writer?.close()
         }
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
+        return finished
     }
 }

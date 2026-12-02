@@ -168,13 +168,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     private func stopRecording() {
         guard let rec = recorder else { return }
-        rec.stop()
-        NSLog("ata: stopped recording %@", rec.folder.path)
         recorder = nil
         tick?.invalidate()
         tick = nil
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Notif.ended])
-        process(folder: rec.folder)
+        // Stopping can block on Core Audio; keep the menu bar responsive meanwhile.
+        // In flight while it stops: shows the hourglass and keeps it out of "pending".
+        let name = rec.folder.lastPathComponent
+        inFlight.insert(name)
+        refreshStatus()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let clean = rec.stop()
+            NSLog("ata: stopped recording %@%@", rec.folder.path, clean ? "" : " (Core Audio stuck; files closed anyway)")
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.inFlight.remove(name)
+                    self.process(folder: rec.folder)
+                }
+            }
+        }
     }
 
     private func process(folder: URL) {
