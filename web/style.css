@@ -253,3 +253,30 @@ input[type=time] { border: 1px solid var(--line); background: var(--panel); bord
 .matrix tbody tr:hover { background: var(--chip); }
 a.chip { text-decoration: none; }
 a.chip:hover { filter: brightness(1.15); }
+
+/* people: filter bar, compact list, collapsible team groups */
+.people-bar { margin: 18px 0 4px; gap: 10px; }
+.people-bar input[type=search] { flex: 1; min-width: 200px; }
+.people-bar .tabs { margin: 0; }
+.people-list { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 0 12px; }
+.people-list .item { align-items: center; text-decoration: none; color: inherit; padding: 7px 2px; }
+.people-list .item:hover .title { color: var(--accent); }
+.people-list .title { font-weight: 560; margin-right: 8px; }
+.people-list .when { min-width: 90px; text-align: right; }
+details.group > summary { list-style: none; cursor: pointer; }
+details.group > summary::-webkit-details-marker { display: none; }
+details.group > summary h2::before { content: "▾"; display: inline-block; width: 1em; color: var(--muted); font-size: .8em; transition: transform .12s; }
+details.group:not([open]) > summary h2::before { transform: rotate(-90deg); }
+
+/* dropdown menu (Copiar) */
+details.menu { position: relative; }
+details.menu > summary { list-style: none; }
+details.menu > summary::-webkit-details-marker { display: none; }
+.menu-items {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 230px;
+  display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 6px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.menu-items .btn.link { text-align: left; padding: 6px 8px; color: var(--text); border-radius: 6px; }
+.menu-items .btn.link:hover { background: var(--chip); }
+.menu-items .muted { padding: 4px 8px 2px; }

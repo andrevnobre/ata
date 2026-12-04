@@ -639,7 +639,7 @@ class Handler(BaseHTTPRequestHandler):
                             "decisoes": [l[2:] for l in body.splitlines() if l.startswith("- ")]})
             return out
         if route == "people":
-            return [{"slug": p["path"].stem, "nome": p["nome"]} for p in ata.people()]
+            return [{"slug": p["path"].stem, "nome": p["nome"], "aliases": p["aliases"]} for p in ata.people()]
         if route == "teams":
             known, all_c = ata.people(), commitments()
             return [team_summary(t, known, all_c) for t in ata.teams()]

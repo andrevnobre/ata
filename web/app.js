@@ -134,14 +134,43 @@ const views = {
     state.owner = o.owner;
     $("#brain-path").textContent = o.brain;
     $("#nav-abertos").textContent = o.abertos || "";
-    const cards = (list) => list.map((p) => `
+    let view = pref("ata.peopleView") || (o.team.length > 24 ? "lista" : "cartoes"), q = "";
+    const cards = (list) => view === "lista"
+      ? `<div class="list people-list">${list.map((p) => `
+        <a class="item" href="#/pessoa/${encodeURIComponent(p.slug)}">
+          <span class="body"><span class="title">${esc(p.nome)}</span>
+            <span class="muted small">${esc(p.papel || "")}</span></span>
+          ${p.sinais.map((s) => `<span class="chip warn">${esc(s)}</span>`).join(" ")}
+          ${p.abertos ? `<span class="chip accent">${p.abertos} em aberto</span>` : ""}
+          <span class="muted small when">${ago(p.ultima_reuniao)}</span>
+        </a>`).join("")}</div>`
+      : `<div class="cards">${list.map((p) => `
       <a class="card" href="#/pessoa/${encodeURIComponent(p.slug)}">
         <div class="row"><span class="name">${esc(p.nome)}</span><span class="spacer"></span>
           ${p.abertos ? `<span class="chip accent">${p.abertos} em aberto</span>` : ""}</div>
         <div class="muted small">${esc(p.papel || "")}${p.papel ? " · " : ""}última reunião ${ago(p.ultima_reuniao)}</div>
         ${p.sinais.map((s) => `<span class="chip warn">${esc(s)}</span>`).join(" ")}
         ${p.recente.length ? `<ul>${p.recente.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
-      </a>`).join("");
+      </a>`).join("")}</div>`;
+    const fold = (x) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const teamsOf = new Map();
+    for (const t of o.times) for (const m of t.membros) if (m.slug) (teamsOf.get(m.slug) || teamsOf.set(m.slug, []).get(m.slug)).push(t.nome);
+    const matches = (p) => !q || fold([p.nome, p.papel, ...(p.aliases || []), ...(teamsOf.get(p.slug) || [])].join(" ")).includes(q);
+    const renderPeople = () => {
+      const shown = o.team.filter(matches);
+      if (!shown.length) return ($("#people").innerHTML = `<div class="empty">Ninguém com “${esc($("#people-filter").value)}”.</div>`);
+      // while filtering, one flat list: the team headings would only split a handful of results
+      if (q || !o.times.length) return ($("#people").innerHTML = `<h2>${q ? `${shown.length} ${shown.length === 1 ? "pessoa" : "pessoas"}` : "Pessoas"}</h2>${cards(shown)}`);
+      const inTeam = new Set(o.times.flatMap((t) => t.membros.map((m) => m.slug)));
+      const rest = shown.filter((p) => !inTeam.has(p.slug));
+      $("#people").innerHTML = o.times.map((t) => {
+        const slugs = new Set(t.membros.map((m) => m.slug).filter(Boolean));
+        const ps = shown.filter((p) => slugs.has(p.slug));
+        return `<details class="group" open><summary><h2><a href="#/time/${encodeURIComponent(t.slug)}" class="team-link">${esc(t.nome)}</a>
+          <span class="muted small">${ps.length} ${ps.length === 1 ? "pessoa" : "pessoas"}${t.abertos ? ` · ${t.abertos} em aberto` : ""}</span></h2></summary>
+          ${ps.length ? cards(ps) : `<p class="muted small">Sem membros. <a href="#/time/${encodeURIComponent(t.slug)}">Adicionar →</a></p>`}</details>`;
+      }).join("") + (rest.length ? `<details class="group" open><summary><h2>Sem time <span class="muted small">${rest.length}</span></h2></summary>${cards(rest)}</details>` : "");
+    };
     const teamCount = o.times.length ? `<a class="card stat" href="#/times" style="text-decoration:none"><b>${o.times.length}</b><span>times</span></a>` : "";
     app.innerHTML = `<div class="page">
       <div class="header"><div class="titles"><h1>Equipa</h1>
@@ -153,23 +182,34 @@ const views = {
         <div class="card stat"><b>${o.team.length}</b><span>pessoas</span></div>
         ${teamCount}
       </div>
-      ${!o.team.length ? `<h2>Pessoas</h2><div class="empty">Ainda não há pessoas. Aparecem sozinhas depois das reuniões, ou adiciona com “+ Pessoa”.</div>`
-        : !o.times.length ? `<h2>Pessoas</h2><div class="cards">${cards(o.team)}</div>`
-        : o.times.map((t) => {
-            const slugs = new Set(t.membros.map((m) => m.slug).filter(Boolean));
-            const ps = o.team.filter((p) => slugs.has(p.slug));
-            return `<h2><a href="#/time/${encodeURIComponent(t.slug)}" class="team-link">${esc(t.nome)}</a>
-              <span class="muted small">${ps.length} ${ps.length === 1 ? "pessoa" : "pessoas"}${t.abertos ? ` · ${t.abertos} em aberto` : ""}</span></h2>
-              ${ps.length ? `<div class="cards">${cards(ps)}</div>` : `<p class="muted small">Sem membros. <a href="#/time/${encodeURIComponent(t.slug)}">Adicionar →</a></p>`}`;
-          }).join("") + (() => {
-            const inTeam = new Set(o.times.flatMap((t) => t.membros.map((m) => m.slug)));
-            const rest = o.team.filter((p) => !inTeam.has(p.slug));
-            return rest.length ? `<h2>Sem time <span class="muted small">${rest.length}</span></h2><div class="cards">${cards(rest)}</div>` : "";
-          })()}
+      ${!o.team.length ? `<h2>Pessoas</h2><div class="empty">Ainda não há pessoas. Aparecem sozinhas depois das reuniões, ou adiciona com “+ Pessoa”.</div>` : `
+        <div class="row people-bar">
+          <input type="search" id="people-filter" placeholder="Filtrar ${o.team.length} pessoas por nome, papel ou time…" autocomplete="off">
+          <div class="tabs" id="people-view">${[["cartoes", "Cartões"], ["lista", "Lista"]].map(([v, l]) =>
+            `<button data-v="${v}" class="${v === view ? "on" : ""}">${l}</button>`).join("")}</div>
+        </div>
+        <div id="people"></div>`}
       <h2>Reuniões recentes</h2>
       ${meetingList(o.reunioes)}
       <p><a href="#/reunioes" class="muted small">Ver todas →</a></p>
     </div>`;
+    if ($("#people")) {
+      renderPeople();
+      const filter = $("#people-filter");
+      filter.oninput = () => { q = fold(filter.value.trim()); renderPeople(); };
+      filter.onkeydown = (e) => {
+        if (e.key === "Enter") { const first = $("#people a[href^='#/pessoa/']"); if (first) location.hash = first.getAttribute("href"); }
+        if (e.key === "Escape") { filter.value = ""; filter.oninput(); }
+      };
+      $("#people-view").onclick = (e) => {
+        const b = e.target.closest("button");
+        if (!b) return;
+        view = b.dataset.v;
+        pref("ata.peopleView", view);
+        $("#people-view").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+        renderPeople();
+      };
+    }
     $("#add-person").onclick = async () => {
       const nome = prompt("Nome da pessoa:");
       if (!nome) return;
@@ -194,14 +234,19 @@ const views = {
         </a>`).join("")}</div>`
         : `<div class="empty">Ainda não há times. Cria um com “+ Time” e indica quem faz parte.</div>`}
       ${ts.length && people.length ? `<h2>Quem está em que time</h2>
-        <p class="muted small">Marca para pôr alguém num time; uma pessoa pode estar em vários.</p>
+        <div class="row people-bar"><p class="muted small" style="margin:0;flex:1">Marca para pôr alguém num time; uma pessoa pode estar em vários.</p>
+          <input type="search" id="matrix-filter" placeholder="Filtrar pessoas…" autocomplete="off"></div>
         <div class="matrix-wrap"><table class="matrix" id="matrix">
           <thead><tr><th></th>${ts.map((t) => `<th><a href="#/time/${encodeURIComponent(t.slug)}">${esc(t.nome)}</a></th>`).join("")}</tr></thead>
-          <tbody>${people.map((p) => `<tr><th><a href="#/pessoa/${encodeURIComponent(p.slug)}">${esc(p.nome)}</a></th>${ts.map((t) =>
+          <tbody>${people.map((p) => `<tr data-q="${esc([p.nome, ...(p.aliases || [])].join(" ").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase())}"><th><a href="#/pessoa/${encodeURIComponent(p.slug)}">${esc(p.nome)}</a></th>${ts.map((t) =>
             `<td><input type="checkbox" data-p="${esc(p.slug)}" data-t="${esc(t.slug)}" ${t.membros.some((m) => m.slug === p.slug) ? "checked" : ""}
               aria-label="${esc(p.nome)} em ${esc(t.nome)}"></td>`).join("")}</tr>`).join("")}</tbody>
         </table></div>` : ""}
     </div>`;
+    if ($("#matrix-filter")) $("#matrix-filter").oninput = (e) => {
+      const q = e.target.value.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      $("#matrix").querySelectorAll("tbody tr").forEach((tr) => (tr.hidden = !!q && !tr.dataset.q.includes(q)));
+    };
     if ($("#matrix")) $("#matrix").onchange = async (e) => {
       const box = e.target;
       box.disabled = true;
@@ -458,7 +503,14 @@ const views = {
           ${m.tags.map((t) => ` <span class="chip">#${esc(t)}</span>`).join("")}</div>
       </div>
       <div class="row"><button class="btn link danger" id="delete-meeting" title="Apagar a reunião e o que deixou no second brain">Apagar</button>
-      <button class="btn" id="refresh" title="Voltar a resumir a partir da transcrição">Voltar a resumir</button></div></div>
+      <button class="btn" id="refresh" title="Voltar a resumir a partir da transcrição">Voltar a resumir</button>
+      <details class="menu" id="copy-menu"><summary class="btn">Copiar ▾</summary>
+        <div class="menu-items">
+          <button class="btn link" data-copy="resumo">Resumo, decisões e ações</button>
+          <button class="btn link" data-copy="transcricao" ${m.transcricao.length ? "" : "disabled"}>Transcrição</button>
+          <button class="btn link" data-copy="tudo">Tudo</button>
+          <span class="muted small">em Markdown, para colar noutro lado</span>
+        </div></details></div></div>
       ${m.audio ? `<div class="player"><audio id="audio" controls preload="metadata" src="/audio/${encodeURIComponent(m.audio.split("/").pop())}"></audio></div>` : ""}
       <div class="grid2">
         <section>
@@ -502,6 +554,16 @@ const views = {
         </section>
       </div></div>`;
 
+    $("#copy-menu").onclick = async (e) => {
+      const b = e.target.closest("[data-copy]");
+      if (!b) return;
+      $("#copy-menu").open = false;
+      const what = b.dataset.copy;
+      try {
+        await copyText(meetingMarkdown(m, what));
+        toast(what === "resumo" ? "Resumo copiado" : what === "transcricao" ? "Transcrição copiada" : "Reunião copiada");
+      } catch { toast("Não consegui copiar", true); }
+    };
     $("#delete-meeting").onclick = async (ev) => {
       if (!confirm(`Apagar “${m.titulo}”?\n\nSai a nota, o áudio, as entradas nas páginas das pessoas, as decisões e os compromissos por fazer que vieram dela (os que marcaste ou editaste ficam). Os ficheiros vão para .ata/lixo/.`)) return;
       const done = busy(ev.currentTarget, "A apagar…");
@@ -788,6 +850,32 @@ function commitmentList(cs, { showWho = true } = {}) {
         <div class="c-editor" hidden></div>
       </div>
     </div>`).join("")}</div>`;
+}
+
+// A meeting as Markdown, to paste somewhere else. what: "resumo" | "transcricao" | "tudo"
+function meetingMarkdown(m, what) {
+  const head = [`# ${m.titulo}`, "",
+    [`${fmtDate(m.data)} ${m.data.slice(11)}`.trim(), m.duracao_min ? `${m.duracao_min} min` : "", m.tipo].filter(Boolean).join(" · "),
+    m.participantes.length ? `Participantes: ${m.participantes.join(", ")}` : ""].filter((x, i) => i < 2 || x);
+  const summary = ["Resumo", "Decisões", "Ações", "Tópicos"].filter((k) => m.secoes[k]).map((k) => `## ${k}\n\n${m.secoes[k]}`);
+  const lines = m.transcricao.map((l) => `**[${clock(l.t)}] ${l.who}:** ${l.text}`).join("\n\n");
+  const transcript = lines ? [`## Transcrição\n\n${lines}`] : [];
+  const body = what === "resumo" ? summary : what === "transcricao" ? transcript : [...summary, ...transcript];
+  return [head.join("\n"), ...body].join("\n\n") + "\n";
+}
+
+// a click outside an open dropdown closes it
+document.addEventListener("click", (e) => document.querySelectorAll("details.menu[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false; }));
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return; } catch { /* fall back below */ }
+  const ta = Object.assign(document.createElement("textarea"), { value: text });
+  ta.style.cssText = "position:fixed;opacity:0;top:0;left:0";
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand("copy");
+  ta.remove();
+  if (!ok) throw new Error("copy failed");
 }
 
 const hasBridge = () => !!window.webkit?.messageHandlers?.ata;
