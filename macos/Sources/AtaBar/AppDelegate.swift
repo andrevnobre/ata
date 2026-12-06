@@ -11,6 +11,7 @@ private enum Notif {
     static let briefing = "BRIEFING"
     static let recordAction = "RECORD"
     static let stopAction = "STOP"
+    static let keepAction = "KEEP"
     static let briefingAction = "SHOW_BRIEFING"
 }
 
@@ -35,6 +36,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private var micApps: [String] = []
     private var callSeenWhileRecording = false
     private var endedNotified = false
+    private var keepRecording = false  // "Continuar a gravar": no automatic stop for this recording
+    private var autoStopPending = false
+    private var pendingCut: TimeInterval?  // where the warned-about meeting ended, for "Parar já"
+
+    // A recording left running after the call turns into hours of the room (it happened:
+    // 4 h and 16 h for a 20-minute call). The app warns, then stops by itself.
+    private static let autoStopGrace: TimeInterval = 120  // between the warning and the stop
+    private static let othersSilentLimit: TimeInterval = 10 * 60  // nobody heard on the call for this long
+    private static let othersHeardMinimum: TimeInterval = 30  // …after they were heard at least this much
+    private static let maxRecording: TimeInterval = 5 * 3600
 
     private var summaryEnabled: Bool {
         get { UserDefaults.standard.object(forKey: Defaults.summary) as? Bool ?? true }
@@ -67,7 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                                    actions: [UNNotificationAction(identifier: Notif.recordAction, title: "Gravar")],
                                    intentIdentifiers: []),
             UNNotificationCategory(identifier: Notif.ended,
-                                   actions: [UNNotificationAction(identifier: Notif.stopAction, title: "Parar e processar")],
+                                   actions: [UNNotificationAction(identifier: Notif.stopAction, title: "Parar já"),
+                                             UNNotificationAction(identifier: Notif.keepAction, title: "Continuar a gravar")],
                                    intentIdentifiers: []),
             UNNotificationCategory(identifier: Notif.briefing,
                                    actions: [UNNotificationAction(identifier: Notif.briefingAction, title: "Ver briefing"),
@@ -156,9 +168,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
             callSeenWhileRecording = !micApps.isEmpty
             endedNotified = false
+            keepRecording = false
+            autoStopPending = false
+            pendingCut = nil
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Notif.suggest])
             let timer = Timer(timeInterval: 1, repeats: true) { _ in  // the app delegate lives as long as the app
-                MainActor.assumeIsolated { self.refreshStatus() }
+                MainActor.assumeIsolated { self.refreshStatus(); self.checkAutoStop() }
             }
             RunLoop.main.add(timer, forMode: .common)
             tick = timer
@@ -274,19 +289,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
         } else if !apps.isEmpty {
             callSeenWhileRecording = true
-        } else if callSeenWhileRecording && !endedNotified {
-            // The detector already debounces; wait a bit more before nagging.
+            endedNotified = false  // a call again: a later end warns again
+        } else if callSeenWhileRecording && !endedNotified, let started = recorder?.startedAt {
+            // The detector already debounces (~4 s); wait a bit more before warning.
+            let endedAt = Date().timeIntervalSince(started) - 4
             DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self, self.recorder != nil, self.micApps.isEmpty, !self.endedNotified else { return }
                     self.endedNotified = true
-                    self.notify(id: Notif.ended, category: Notif.ended,
-                                title: "A chamada parece ter terminado",
-                                body: "Clique para parar a gravação e processar.")
+                    self.warnThenStop(title: "A chamada terminou",
+                                      reason: "a chamada terminou",
+                                      cutAt: endedAt + 30) { [weak self] in self?.micApps.isEmpty == true }
                 }
             }
         }
         refreshStatus()
+    }
+
+    // MARK: Automatic stop
+
+    /// Every second while recording: the other side silent for long, or a recording far
+    /// longer than any meeting, means it was left running.
+    private func checkAutoStop() {
+        guard let rec = recorder, let started = rec.startedAt, !keepRecording, !autoStopPending else { return }
+        if let silent = rec.secondsSinceOthersHeard, rec.secondsOthersHeard >= Self.othersHeardMinimum,
+           silent >= Self.othersSilentLimit - Self.autoStopGrace {
+            let cut = (rec.othersLastHeardAt ?? 0) + 60
+            warnThenStop(title: "Ninguém fala na chamada há \(Int(silent / 60)) min",
+                         reason: "ninguém falava na chamada há \(Int(Self.othersSilentLimit / 60)) min",
+                         cutAt: cut) { [weak rec] in (rec?.secondsSinceOthersHeard ?? 0) >= Self.othersSilentLimit }
+        } else if Date().timeIntervalSince(started) >= Self.maxRecording - Self.autoStopGrace {
+            warnThenStop(title: "A gravação vai em \(Int(Self.maxRecording / 3600)) h",
+                         reason: "chegou às \(Int(Self.maxRecording / 3600)) h", cutAt: nil) { true }
+        }
+    }
+
+    /// Warns, and stops after `autoStopGrace` unless "Continuar a gravar" was chosen, the
+    /// recording was stopped by hand, or `stillTrue` no longer holds (the call came back).
+    /// `cutAt`: seconds into the recording where the meeting ended; processing drops the rest.
+    private func warnThenStop(title: String, reason: String, cutAt: TimeInterval?, stillTrue: @escaping () -> Bool) {
+        guard let rec = recorder, !keepRecording, !autoStopPending else { return }
+        autoStopPending = true
+        pendingCut = cutAt
+        notify(id: Notif.ended, category: Notif.ended, title: title,
+               body: "Paro a gravação daqui a \(Int(Self.autoStopGrace / 60)) min. Ainda estás em reunião? Continuar a gravar.")
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.autoStopGrace) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.recorder === rec else { return }
+                self.autoStopPending = false
+                guard !self.keepRecording, stillTrue() else {
+                    self.pendingCut = nil
+                    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Notif.ended])
+                    return
+                }
+                NSLog("ata: stopping by itself: %@", reason)
+                if let cutAt { self.setEnd(cutAt, in: rec.folder) }
+                self.stopRecording()
+                self.notify(id: UUID().uuidString, category: Notif.done, title: "Parei a gravação",
+                            body: "Porque \(reason). A processar a reunião.")
+            }
+        }
+    }
+
+    /// Records where the meeting ended (meta.json "fim_segundos"), for processing.
+    private func setEnd(_ seconds: TimeInterval, in folder: URL) {
+        let url = folder.appendingPathComponent("meta.json")
+        var meta = (try? Data(contentsOf: url)).flatMap {
+            try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+        } ?? [:]
+        meta["fim_segundos"] = Int(max(seconds, 60))
+        if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted]) {
+            try? data.write(to: url)
+        }
     }
 
     // MARK: Notifications
@@ -334,7 +408,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 brainWindow.show(route: route)
             case Notif.suggest where action == Notif.recordAction || action == UNNotificationDefaultActionIdentifier:
                 startRecording()
+            case Notif.ended where action == Notif.keepAction:
+                keepRecording = true
+                autoStopPending = false
+                pendingCut = nil
             case Notif.ended where action == Notif.stopAction || action == UNNotificationDefaultActionIdentifier:
+                if let rec = recorder, let cut = pendingCut { setEnd(cut, in: rec.folder) }
                 stopRecording()
             case Notif.done:
                 if let path { openNote(URL(fileURLWithPath: path)) }

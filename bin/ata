@@ -9,6 +9,10 @@
   ata name <note.md> <label> <name>   name a voice ("Pessoa 2" → "Marta"); ata learns it for next time
   ata briefing "Nome"              prepare a 1:1: open commitments, topics to pick up, questions
   ata briefing --time "Time"       where a team stands, across its meetings (and Jira/Confluence/Slack)
+  ata semana [--formato state-of-me|5-15] [--de D] [--ate D] [--para "quem"] [--notas "…"]
+                                   an update to share, from the meetings and commitments of a period:
+                                   "State of me" for your manager (blockers, priorities, on my radar)
+                                   or a "5-15" for peers; dates AAAA-MM-DD, default Monday to today
   ata anexar "Nome" <file>...      keep documents about a person (md, txt, doc/docx, pdf, rtf, odt,
                                    html) as context for their briefings: old 1:1 notes, reviews…
   ata serve [--port N]             open the second brain in the browser (team, people, commitments…)
@@ -118,13 +122,14 @@ def duration_seconds(path):
         return 0.0
 
 
-def to_16k(wav, tmp):
-    """16 kHz mono 16-bit copy for Whisper and diarization, or None if the track is empty."""
+def to_16k(wav, tmp, limit=None):
+    """16 kHz mono 16-bit copy for Whisper and diarization, or None if the track is empty.
+    limit: keep only the first `limit` seconds."""
     if not wav.exists() or wav.stat().st_size < 10_000:
         return None
     mono = tmp / (wav.stem + "16k.wav")
-    run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(wav),
-         "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(mono)])
+    run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(wav)] + (["-t", f"{limit:.1f}"] if limit else [])
+        + ["-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(mono)])
     return mono
 
 
@@ -1267,6 +1272,162 @@ def briefing(name):
     return text
 
 
+# ---------------------------------------------------------------- weekly update
+#
+# An update to share: Lenny Rachitsky's "State of me" for the manager (blockers,
+# current priorities, what's on my mind) or Will Larson's "5-15" weekly update for
+# peers (lethain.com/weekly-updates). Built from the
+# meetings of the period (summaries, not transcripts), its decisions and the
+# commitments ticked in it (the web page stamps the day a commitment is ticked), plus
+# the owner's own notes for the "how I'm doing" part. Kept in .ata/atualizacoes/.
+
+UPDATES = BRAIN / ".ata" / "atualizacoes"
+DONE_MARK = "✔ feito "  # detail line under a ticked commitment: "  ✔ feito 2026-12-04"
+
+UPDATE_INTRO = """És o assistente de {owner}, gestor(a) de engenharia. Escreve, na primeira pessoa (como {owner}),
+{what} do período {start} a {end}, para {audience}. Hoje é {today}.
+Em português, Markdown, frases curtas, factual, sem floreados nem autoelogio.
+"""
+
+UPDATE_FORMATS = {
+    # Lenny Rachitsky's "State of me": managing up, for the manager.
+    "state-of-me": ("o meu \"State of me\"", "a minha chefia", """
+## Bloqueios e onde preciso de ajuda
+Primeiro, porque é o que mais importa a quem lê. Cada bloqueio numa linha: o problema e o que peço
+(uma decisão, uma porta aberta, uma prioridade definida). Se não houver nada, escreve "Nada a bloquear."
+## Prioridades atuais
+Uma entrada por projeto ou tema em curso (### com o nome): onde está, o que avançou no período, o que
+vem a seguir e o que a chefia precisa de saber ou decidir. Os mais importantes primeiro.
+## Decisões
+As que tomámos no período e que a chefia deve conhecer, com o porquê numa linha.
+## No meu radar
+O que é importante mas não urgente: problemas a começar, projetos que vêm aí, ausências e férias,
+mudanças no time. Sobretudo a partir das minhas notas; não inventes.
+"""),
+    # Will Larson's "5-15" weekly update: wider, for peers and the team.
+    "5-15": ("a minha atualização semanal (um \"5-15\": 15 minutos a escrever, 5 a ler)", "os meus pares e o time", """
+## Em resumo
+Duas ou três frases: o essencial do período.
+## O que avançou
+Bullets agrupados por tema ou time (### só se ajudarem): o que foi feito, entregue ou desbloqueado.
+Resultados primeiro, atividade depois.
+## Decisões
+As que importam para quem lê, com o porquê numa linha.
+## Próximos passos
+O que vem a seguir, com prazos quando os houver.
+## Riscos e onde preciso de ajuda
+Só o que for real; diz o que pedes a quem lê.
+## O que aprendi
+Uma ou duas coisas úteis a outros times, se as notas as mostrarem.
+"""),
+}
+
+UPDATE_RULES = """
+Omite as secções vazias (menos os bloqueios no State of me). Cita a data entre parênteses só quando ajudar.
+Isto vai ser partilhado: não incluas nada pessoal ou sensível de 1:1s (saúde, vida pessoal, desempenho,
+avaliações, frustrações ou conflitos de alguém), nem critiques pessoas pelo nome, a não ser que as
+minhas notas o peçam. Não inventes nada.
+Responde só com o texto, a começar na primeira secção: sem título, preâmbulo nem comentários no fim.
+{notes_rule}
+NOTAS DO PERÍODO:
+"""
+
+UPDATE_TOOLS = """
+Tens acesso de leitura a ferramentas da empresa. Antes de escreveres, procura o que {owner} fez entre
+{start} e {end}:{jira}{slack}
+Junta isso às secções certas, com ligações. Se alguma pesquisa falhar, não o digas no texto.
+"""
+
+
+def week_bounds(today=None):
+    today = today or dt.date.today()
+    return today - dt.timedelta(days=today.weekday()), today
+
+
+def update_context(start, end, notes=""):
+    """The meetings, decisions and commitments of [start, end] (dates, inclusive)."""
+    s, e = f"{start:%Y-%m-%d}", f"{end:%Y-%m-%d}"
+    meetings = []
+    for path in sorted(MEETINGS.glob("*.md")):
+        text = path.read_text()
+        day = str(frontmatter(text).get("data") or path.stem)[:10]
+        if s <= day <= e:
+            meetings.append(f"### Reunião {path.stem}\n" + text.partition("## Transcrição")[0].strip())
+    done, open_, made = [], [], []
+    lines = COMMITMENTS.read_text().splitlines() if COMMITMENTS.exists() else []
+    for line, details in commitment_blocks(lines):
+        m = re.match(r"- \[([ xX])\] (.*)", line)
+        if not m:
+            continue
+        stamp = next((d.strip()[len(DONE_MARK):][:10] for d in details if d.strip().startswith(DONE_MARK)), "")
+        link = re.search(r"\[\[reunioes/(\d{4}-\d{2}-\d{2})", line)
+        made_in_period = bool(link and s <= link.group(1) <= e)
+        item = "\n".join([line, *(d for d in details if not d.strip().startswith(DONE_MARK))])
+        if m.group(1) != " ":
+            if s <= stamp <= e:
+                done.append(f"{item}  (feito {stamp})")
+            elif made_in_period and not stamp:
+                done.append(f"{item}  (feito, data desconhecida)")
+        elif is_owner(re.match(r"\*\*([^*]+)\*\*", m.group(2)).group(1) if m.group(2).startswith("**") else ""):
+            open_.append(item)
+        elif made_in_period:
+            made.append(item)
+    decisions = []
+    if DECISIONS.exists():
+        for block in re.split(r"(?m)^## ", DECISIONS.read_text())[1:]:
+            if s <= block[:10] <= e:
+                decisions.append("## " + block.strip())
+    parts = [f"## Reuniões do período ({len(meetings)})\n" + ("\n\n".join(meetings) or "(nenhuma)"),
+             "## Decisões do período\n" + ("\n\n".join(decisions) or "(nenhuma)"),
+             "## Compromissos feitos no período\n" + ("\n".join(done) or "(nenhum)"),
+             "## Compromissos combinados no período, ainda em aberto (de outras pessoas)\n" + ("\n".join(made) or "(nenhum)"),
+             f"## Os meus compromissos em aberto ({OWNER or 'Eu'})\n" + ("\n".join(open_) or "(nenhum)")]
+    if notes.strip():
+        parts.append("## As minhas notas para esta atualização\n" + notes.strip())
+    return "\n\n".join(parts), {"reunioes": len(meetings), "decisoes": sum(b.count("\n- ") for b in decisions),
+                                  "feitos": len(done), "abertos": len(open_)}
+
+
+def weekly_update(start, end, audience="", notes="", fmt="state-of-me"):
+    """Generate the update, save it in .ata/atualizacoes/<start>_<end>.md and return its id."""
+    if not shutil.which("claude"):
+        sys.exit("a atualização precisa do Claude Code (claude) instalado")
+    if end < start:
+        sys.exit("o fim do período é antes do início")
+    if fmt not in UPDATE_FORMATS:
+        sys.exit(f"formato desconhecido: {fmt} (state-of-me ou 5-15)")
+    owner = OWNER or "o utilizador"
+    context, counts = update_context(start, end, notes)
+    if not (counts["reunioes"] or counts["feitos"] or notes.strip()):
+        sys.exit(f"não há reuniões nem compromissos feitos entre {start} e {end}")
+    what, default_audience, sections = UPDATE_FORMATS[fmt]
+    audience = audience.strip() or default_audience
+    prompt = UPDATE_INTRO.format(
+        owner=owner, what=what, start=start, end=end, audience=audience,
+        today=f"{dt.date.today():%Y-%m-%d} ({WEEKDAYS[dt.date.today().weekday()]})") + sections + UPDATE_RULES.format(
+        notes_rule=f"As notas de {owner} no fim têm prioridade: o que lá estiver entra, mesmo que as reuniões não o mostrem.\n"
+        if notes.strip() else "")
+    jira = (f"\n- Jira: tickets que {owner} criou, fechou ou comentou no período, e os dos times de que faz parte "
+            "que foram fechados." if ATLASSIAN else "")
+    slack = (f"\n- Slack: anúncios, decisões e pedidos importantes de {owner} no período (nada de conversa social)."
+             if SLACK else "")
+    if jira or slack:
+        prompt = UPDATE_TOOLS.format(owner=owner, start=start, end=end, jira=jira, slack=slack) + "\n" + prompt
+    out = subprocess.run(claude_cmd(), input=prompt + context, env=claude_env(),
+                         capture_output=True, text=True, timeout=900, cwd=tempfile.gettempdir())
+    text = out.stdout.strip()
+    if "\n## " in "\n" + text:  # whatever Claude says before the first section isn't the update
+        text = text[("\n" + text).index("\n## "):].strip()
+    if out.returncode != 0 or not text:
+        sys.exit("a atualização falhou: " + (out.stderr.strip()[:300] or "sem resposta"))
+    UPDATES.mkdir(parents=True, exist_ok=True)
+    uid = f"{start:%Y-%m-%d}_{end:%Y-%m-%d}_{fmt}"
+    (UPDATES / f"{uid}.md").write_text(
+        f"---\nde: {start}\nate: {end}\nformato: {fmt}\npara: {json.dumps(audience, ensure_ascii=False)}\n"
+        f"gerado: {dt.datetime.now():%Y-%m-%d %H:%M}\nnotas: {json.dumps(notes.strip(), ensure_ascii=False)}\n---\n\n{text}\n")
+    return uid
+
+
 # ---------------------------------------------------------------- pipeline
 
 def process(folder, title_hint=None, with_summary=True):
@@ -1274,12 +1435,21 @@ def process(folder, title_hint=None, with_summary=True):
     mic, system = folder / "mic.wav", folder / "system.wav"
     when = dt.datetime.strptime(folder.name[:17], "%Y-%m-%d-%H%M%S") if re.match(
         r"\d{4}-\d{2}-\d{2}-\d{6}", folder.name) else dt.datetime.now()
+    meta = load_json(folder / "meta.json", {})  # written by the app: calendar event, if any
     seconds = max(duration_seconds(mic), duration_seconds(system))
+    # The app stopped a recording left running after the call (fim_segundos: where the
+    # call ended): what came after is the room, not the meeting.
+    limit = meta.get("fim_segundos") if isinstance(meta.get("fim_segundos"), (int, float)) else None
+    if limit and limit < seconds:
+        log(f"a usar só os primeiros {round(limit / 60)} min: a chamada acabou aí")
+        seconds = limit
+    else:
+        limit = None
     minutes = round(seconds / 60)
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        mic16, system16 = to_16k(mic, tmp), to_16k(system, tmp)
+        mic16, system16 = to_16k(mic, tmp, limit), to_16k(system, tmp, limit)
         diarization = start_diarization(system16)
         log("a transcrever o teu microfone…")
         mine = transcribe(mic16)
@@ -1301,7 +1471,6 @@ def process(folder, title_hint=None, with_summary=True):
     speaker_voices = {label: {"vector": voices[spk], "source": "voz" if spk in recognized else "desconhecido"}
                       for spk, label in labels.items() if spk in voices and label in present}
 
-    meta = load_json(folder / "meta.json", {})  # written by the app: calendar event, if any
     title_hint = title_hint or meta.get("title")
     attendees = [a for a in meta.get("attendees", []) if isinstance(a, str)]
 
@@ -1328,7 +1497,7 @@ def process(folder, title_hint=None, with_summary=True):
         cmd += ["-i", str(p)]
     if len(inputs) == 2:
         cmd += ["-filter_complex", "amix=inputs=2:normalize=0", "-ac", "1"]
-    run(cmd + ["-c:a", "aac", "-b:a", "64k", str(audio_path)])
+    run(cmd + (["-t", f"{limit:.1f}"] if limit else []) + ["-c:a", "aac", "-b:a", "64k", str(audio_path)])
 
     title, note_path = file_note(when, minutes, summary, transcript, title_hint, stem, f"audio/{stem}.m4a")
     if speaker_voices:
@@ -1383,6 +1552,17 @@ def main():
         if len(args) != 2:
             sys.exit('usage: ata briefing "Nome"  |  ata briefing --time "Time"')
         print(briefing(args[1]))
+        return
+    if args[:1] == ["semana"]:
+        opt = lambda k: args[args.index(k) + 1] if k in args and args.index(k) + 1 < len(args) else ""
+        try:
+            start, end = week_bounds()
+            start = dt.date.fromisoformat(opt("--de")) if opt("--de") else start
+            end = dt.date.fromisoformat(opt("--ate")) if opt("--ate") else max(end, start)
+        except ValueError:
+            sys.exit('usage: ata semana [--de AAAA-MM-DD] [--ate AAAA-MM-DD] [--para "quem"] [--notas "…"]')
+        uid = weekly_update(start, end, opt("--para"), opt("--notas"), opt("--formato") or "state-of-me")
+        print((UPDATES / f"{uid}.md").read_text().partition("\n---\n")[2].strip())
         return
     if args[:1] == ["anexar"]:
         if len(args) < 3:

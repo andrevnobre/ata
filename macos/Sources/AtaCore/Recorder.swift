@@ -51,7 +51,12 @@ final class TrackWriter {
     private var converterInput: AVAudioFormat?
     private var frames: AVAudioFramePosition = 0
     private var lastWrite = Date()
+    private var lastSound: Date?  // last buffer louder than `soundLevel`
+    private var soundTime: TimeInterval = 0  // total length of the buffers that were
     private let started = Date()
+    /// Peak above which a buffer counts as sound, not silence (about -46 dBFS): speech
+    /// and music clear it easily, the zeros a muted call sends don't.
+    static let soundLevel: Float = 0.005
     private let lock = NSLock()
 
     init(url: URL, channels: AVAudioChannelCount) throws {
@@ -73,6 +78,24 @@ final class TrackWriter {
     var secondsSinceLastWrite: TimeInterval {
         lock.lock(); defer { lock.unlock() }
         return Date().timeIntervalSince(lastWrite)
+    }
+
+    /// Seconds since this track last had sound, nil if it never had any.
+    var secondsSinceSound: TimeInterval? {
+        lock.lock(); defer { lock.unlock() }
+        return lastSound.map { Date().timeIntervalSince($0) }
+    }
+
+    /// How much of the track had sound, in seconds: a notification ding isn't a call.
+    var secondsOfSound: TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return soundTime
+    }
+
+    /// Seconds from the start of the recording to the last sound, nil if none.
+    var lastSoundOffset: TimeInterval? {
+        lock.lock(); defer { lock.unlock() }
+        return lastSound.map { $0.timeIntervalSince(started) }
     }
 
     func write(_ buffer: AVAudioPCMBuffer) {
@@ -103,6 +126,20 @@ final class TrackWriter {
         try? file.write(from: output)
         frames += AVAudioFramePosition(output.frameLength)
         lastWrite = Date()
+        if let data = output.floatChannelData {
+            let n = Int(output.frameLength)
+            loud: for ch in 0..<Int(output.format.channelCount) {
+                var i = 0
+                while i < n {
+                    if abs(data[ch][i]) > Self.soundLevel {
+                        lastSound = lastWrite
+                        soundTime += Double(n) / output.format.sampleRate
+                        break loud
+                    }
+                    i += 4
+                }
+            }
+        }
     }
 
     /// Writes silence so the track's length matches the time since recording started.
@@ -342,6 +379,16 @@ public final class MeetingRecorder: @unchecked Sendable {  // state changes go t
     public static func requestMicrophoneAccess() async -> Bool {
         await AVCaptureDevice.requestAccess(for: .audio)
     }
+
+    /// Seconds since the other people (system audio) were last heard; nil if they never were.
+    /// A call that ended leaves this growing while the microphone keeps picking up the room.
+    public var secondsSinceOthersHeard: TimeInterval? { system.writer?.secondsSinceSound }
+
+    /// How long, in all, the other people (system audio) were heard.
+    public var secondsOthersHeard: TimeInterval { system.writer?.secondsOfSound ?? 0 }
+
+    /// Seconds from the start to when the other people were last heard, nil if never.
+    public var othersLastHeardAt: TimeInterval? { system.writer?.lastSoundOffset }
 
     public func start() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

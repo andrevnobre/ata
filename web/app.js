@@ -790,6 +790,129 @@ const views = {
     render();
   },
 
+  // An update to share: "State of me" (Lenny Rachitsky) for the manager, or a "5-15"
+  // (Will Larson) for peers. Built by `ata semana` from the period's meetings.
+  async atualizacao(id) {
+    const FORMATS = {
+      "state-of-me": { label: "State of me", who: "a minha chefia",
+        hint: "Para a chefia: bloqueios e o que pedes, prioridades atuais, o que tens no radar.",
+        notes: "O que a chefia deve saber e não está nas reuniões: bloqueios, férias, o que te preocupa, ideias para o próximo trimestre…" },
+      "5-15": { label: "5-15", who: "os meus pares e o time",
+        hint: "Para pares e time: o que avançou, decisões, próximos passos, riscos. 15 min a escrever, 5 a ler.",
+        notes: "O que queres que entre e não está nas reuniões: entregas, coisas que aprendeste, pedidos…" },
+    };
+    const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const today = new Date(), monday = new Date(today);
+    monday.setDate(today.getDate() - ((today.getDay() + 6) % 7));
+    const shift = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+    const PERIODS = {
+      semana: ["Esta semana", iso(monday), iso(today)],
+      passada: ["Semana passada", iso(shift(monday, -7)), iso(shift(monday, -1))],
+      quinze: ["Últimos 14 dias", iso(shift(today, -13)), iso(today)],
+    };
+    const fmtPeriod = (u) => `${fmtDate(u.de)} – ${fmtDate(u.ate)}`;
+    const updates = await api("updates");
+    let fmt = pref("ata.updateFormat") || "state-of-me", current = id ? await api("update/" + id) : null;
+    if (current) fmt = current.formato;
+    const history = () => updates.length ? `<div class="list">${updates.map((u) => `
+      <a class="item ${current?.id === u.id ? "on" : ""}" href="#/atualizacao/${encodeURIComponent(u.id)}">
+        <span class="body"><span class="title">${esc(fmtPeriod(u))}</span>
+          <span class="meta">${esc(FORMATS[u.formato]?.label || u.formato)} · para ${esc(u.para)}</span></span></a>`).join("")}</div>`
+      : `<p class="muted small">Ainda nenhuma.</p>`;
+    const result = () => !current ? "" : `<div class="card update" id="result">
+      <div class="row"><b>${esc(FORMATS[current.formato]?.label || "")} · ${esc(fmtPeriod(current))}</b>
+        <span class="muted small">para ${esc(current.para)}</span><span class="spacer"></span>
+        <button class="btn" id="edit">Editar</button><button class="btn primary" id="copy">Copiar</button></div>
+      <div id="update-body">${md(current.texto)}</div>
+      <p class="muted small">Gerado ${esc(current.gerado)}. Lê antes de partilhar: vem das tuas reuniões.</p></div>`;
+    app.innerHTML = `<div class="page">
+      <div class="header"><div class="titles"><h1>Atualização</h1>
+        <div class="muted">O que fizeste num período, pronto a partilhar, a partir das reuniões, decisões e compromissos.</div></div></div>
+      <div class="grid2 update-grid"><section>
+        <form class="card update-form" id="gen">
+          <div class="tabs" id="fmt">${Object.entries(FORMATS).map(([k, f]) => `<button type="button" data-f="${k}" class="${k === fmt ? "on" : ""}">${f.label}</button>`).join("")}</div>
+          <p class="muted small" id="fmt-hint">${esc(FORMATS[fmt].hint)}</p>
+          <div class="row">
+            <div class="tabs" id="period">${Object.entries(PERIODS).map(([k, [l]]) => `<button type="button" data-p="${k}" class="${k === "semana" ? "on" : ""}">${l}</button>`).join("")}</div>
+            <input type="date" id="de" value="${current?.de || PERIODS.semana[1]}"> <span class="muted">a</span> <input type="date" id="ate" value="${current?.ate || PERIODS.semana[2]}">
+          </div>
+          <label><span class="muted small">Para quem</span>
+            <input type="text" id="para" value="${esc(current?.para || pref("ata.updateFor." + fmt) || "")}" placeholder="${esc(FORMATS[fmt].who)}"></label>
+          <label><span class="muted small">O que tens em mente <span class="muted">(opcional, entra tal como escreves)</span></span>
+            <textarea id="notas" placeholder="${esc(FORMATS[fmt].notes)}">${esc(current?.notas || "")}</textarea></label>
+          <div class="row"><span class="muted small" id="sources"></span><span class="spacer"></span>
+            <button class="btn primary" id="go">Gerar</button></div>
+        </form>
+        ${result()}
+      </section><section>
+        <h2>Anteriores</h2>${history()}
+      </section></div></div>`;
+
+    const sources = async () => {
+      const de = $("#de").value, ate = $("#ate").value;
+      if (!de || !ate) return;
+      try {
+        const c = await api(`updates/fontes?de=${de}&ate=${ate}`);
+        const part = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+        $("#sources").textContent = `Vai usar ${part(c.reunioes, "reunião", "reuniões")}, ${part(c.decisoes, "decisão", "decisões")}, `
+          + `${part(c.feitos, "compromisso feito", "compromissos feitos")} e ${part(c.abertos, "compromisso teu em aberto", "compromissos teus em aberto")}.`;
+      } catch { $("#sources").textContent = ""; }
+    };
+    sources();
+    $("#de").onchange = $("#ate").onchange = () => { $("#period").querySelectorAll("button").forEach((x) => x.classList.remove("on")); sources(); };
+    $("#period").onclick = (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      [, $("#de").value, $("#ate").value] = PERIODS[b.dataset.p];
+      $("#period").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+      sources();
+    };
+    $("#fmt").onclick = (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      const para = $("#para");
+      if (para.value === (pref("ata.updateFor." + fmt) || "")) para.value = pref("ata.updateFor." + b.dataset.f) || "";
+      fmt = b.dataset.f;
+      pref("ata.updateFormat", fmt);
+      para.placeholder = FORMATS[fmt].who;
+      $("#notas").placeholder = FORMATS[fmt].notes;
+      $("#fmt-hint").textContent = FORMATS[fmt].hint;
+      $("#fmt").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    };
+    $("#gen").onsubmit = async (e) => {
+      e.preventDefault();
+      const de = $("#de").value, ate = $("#ate").value, para = $("#para").value.trim();
+      if (!de || !ate || ate < de) return toast("Escolhe um período válido", true);
+      if (para) pref("ata.updateFor." + fmt, para);
+      const done = busy($("#go"), "A escrever… (~1 min)");
+      try {
+        const r = await api("updates/gerar", { de, ate, formato: fmt, para, notas: $("#notas").value });
+        location.hash = "#/atualizacao/" + encodeURIComponent(r.id);
+        if (id === r.id) route();
+      } catch (err) { done(); toast(err.message, true); }
+    };
+    if (!current) return;
+    $("#copy").onclick = async () => {
+      const text = $("#update-text")?.value ?? current.texto;
+      try { await copyText(text + "\n"); toast("Copiado, em Markdown"); } catch { toast("Não consegui copiar", true); }
+    };
+    $("#edit").onclick = async (e) => {
+      const ta = $("#update-text");
+      if (!ta) {
+        $("#update-body").innerHTML = `<textarea id="update-text" class="update-text">${esc(current.texto)}</textarea>`;
+        e.currentTarget.textContent = "Guardar";
+        return $("#update-text").focus();
+      }
+      try {
+        await api("update/" + current.id, { texto: ta.value });
+        current.texto = ta.value;
+        $("#update-body").innerHTML = md(current.texto);
+        e.currentTarget.textContent = "Editar";
+        toast("Guardado");
+      } catch (err) { toast(err.message, true); }
+    };
+  },
+
   // #/quem?q=email&q=name: opened by the app from a calendar event
   async quem(_, params) {
     try {

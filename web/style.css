@@ -280,3 +280,16 @@ details.menu > summary::-webkit-details-marker { display: none; }
 .menu-items .btn.link { text-align: left; padding: 6px 8px; color: var(--text); border-radius: 6px; }
 .menu-items .btn.link:hover { background: var(--chip); }
 .menu-items .muted { padding: 4px 8px 2px; }
+
+/* Atualização (State of me / 5-15) */
+.update-grid { grid-template-columns: minmax(0, 1fr) 260px; }
+.update-form { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; }
+.update-form .tabs { margin: 0; }
+.update-form label { display: flex; flex-direction: column; gap: 4px; }
+.update-form textarea { min-height: 80px; }
+.update { border-color: var(--accent); }
+.update .row { gap: 8px; }
+.update-text { min-height: 420px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; margin-top: 10px; }
+.update-grid .list .item { text-decoration: none; color: inherit; }
+.update-grid .list .item.on .title, .update-grid .list .item:hover .title { color: var(--accent); }
+@media (max-width: 900px) { .update-grid { grid-template-columns: 1fr; } }

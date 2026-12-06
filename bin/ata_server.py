@@ -123,7 +123,8 @@ def commitments():
         out.append({"id": line_id(line), "done": done != " ", "who": who.strip(), "what": what.strip(),
                     "due": due, "overdue": bool(due and done == " " and due < today),
                     "stem": stem, "date": label or (stem or "")[:10],
-                    "details": "\n".join(d for d in body if not d.startswith(CALENDAR_MARK)),
+                    "details": "\n".join(d for d in body if not d.startswith((CALENDAR_MARK, ata.DONE_MARK))),
+                    "feito": next((d[len(ata.DONE_MARK):][:10] for d in body if d.startswith(ata.DONE_MARK)), None),
                     "calendar": next((d[len(CALENDAR_MARK):] for d in body if d.startswith(CALENDAR_MARK)), None)})
     return out
 
@@ -154,7 +155,7 @@ def edit_commitment(cid, who, what, due, details):
         done, _, _, _, stem, label = COMMITMENT.match(line).groups()
         line = (f"- [{done}] **{who}**: {what}" + (f" · até {due}" if due else "")
                 + (f" · {ata.meeting_link(stem, label)}" if stem else ""))
-        keep = [d for d in old if d.strip().startswith(CALENDAR_MARK)]
+        keep = [d for d in old if d.strip().startswith((CALENDAR_MARK, ata.DONE_MARK))]
         text = [f"  {l.rstrip()}" if l.strip() else "  " for l in (details or "").strip().splitlines()]
         blocks[i] = [line, [l for l in text if l.strip()] + keep]
         _write_blocks(blocks)
@@ -381,17 +382,37 @@ def search(q):
     return hits[:50]
 
 
+def update_file(uid):
+    f = ata.UPDATES / f"{uid}.md"
+    if "/" in uid or not f.exists():
+        raise KeyError("atualização não encontrada")
+    return f
+
+
+def update_summary(f):
+    fm = ata.frontmatter(f.read_text())
+    return {"id": f.stem, "de": fm.get("de", ""), "ate": fm.get("ate", ""), "formato": fm.get("formato") or "5-15",
+            "para": fm.get("para", ""), "notas": fm.get("notas", ""), "gerado": fm.get("gerado", "")}
+
+
 # ---------------------------------------------------------------- writes
 
 def toggle_commitment(cid):
+    """Tick or untick; a ticked commitment gets "  ✔ feito <today>" under it, which
+    the weekly update uses to know what got done in a period."""
     with LOCK:
-        lines = ata.COMMITMENTS.read_text().splitlines()
-        for i, line in enumerate(lines):
-            if line_id(line) == cid:
-                lines[i] = ("- [ ] " + line[6:]) if line.lower().startswith("- [x] ") else ("- [x] " + line[6:])
-                ata.COMMITMENTS.write_text("\n".join(lines) + "\n")
-                return line_id(lines[i])
-    raise KeyError("compromisso não encontrado (o ficheiro mudou?)")
+        blocks = ata.commitment_blocks(ata.COMMITMENTS.read_text().splitlines())
+        i = _find_block(blocks, cid)
+        line, details = blocks[i]
+        details = [d for d in details if not d.strip().startswith(ata.DONE_MARK)]
+        if line.lower().startswith("- [x] "):
+            line = "- [ ] " + line[6:]
+        else:
+            line = "- [x] " + line[6:]
+            details.append(f"  {ata.DONE_MARK}{dt.date.today():%Y-%m-%d}")
+        blocks[i] = [line, details]
+        _write_blocks(blocks)
+        return line_id(line)
 
 
 def add_commitment(who, what, due, details=""):
@@ -627,6 +648,14 @@ class Handler(BaseHTTPRequestHandler):
             return data
         if route == "commitments":
             return commitments()
+        if route == "updates":
+            return [update_summary(f) for f in sorted(ata.UPDATES.glob("*.md"), reverse=True)] if ata.UPDATES.exists() else []
+        if route.startswith("update/"):
+            f = update_file(route[7:])
+            return {**update_summary(f), "texto": f.read_text().partition("\n---\n")[2].strip()}
+        if route == "updates/fontes":  # ?de=&ate=: what an update of that period would be built from
+            g = lambda k: (q.get(k) or [""])[0]
+            return ata.update_context(dt.date.fromisoformat(g("de")), dt.date.fromisoformat(g("ate")))[1]
         if route == "decisions":
             if not ata.DECISIONS.exists():
                 return []
@@ -808,6 +837,20 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True}
         if route == "people/add":
             return {"slug": add_person(body.get("nome", ""))}
+        if route == "updates/gerar":
+            de, ate = body.get("de", ""), body.get("ate", "")
+            if not (re.fullmatch(r"\d{4}-\d{2}-\d{2}", de) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", ate)):
+                raise ValueError("datas devem ser AAAA-MM-DD")
+            fmt = body.get("formato") if body.get("formato") in ata.UPDATE_FORMATS else "state-of-me"
+            run_ata("semana", "--de", de, "--ate", ate, "--formato", fmt,
+                    "--para", str(body.get("para") or ""), "--notas", str(body.get("notas") or ""))
+            return {"id": f"{de}_{ate}_{fmt}"}
+        if route.startswith("update/"):  # save an edit
+            f = update_file(route[7:])
+            head = f.read_text().partition("\n---\n")[0]
+            with LOCK:
+                f.write_text(f"{head}\n---\n\n{str(body.get('texto', '')).strip()}\n")
+            return {"ok": True}
         if route.startswith("briefing/"):
             p = find_slug(route[9:])
             if p is None:

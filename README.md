@@ -83,6 +83,15 @@ page gathers its meetings, open commitments and decisions; *Ponto de situação*
 `ata briefing --time "Checkout"`) has Claude write where the team stands, reading the team's Jira
 projects, Confluence spaces and Slack channels when those are enabled.
 
+**Updates to share:** *Atualização* (or `ata semana`) writes what you did in a period, from its
+meetings, decisions and the commitments ticked in it, plus anything you add yourself. Two formats:
+a [State of me](https://www.atlassian.com/software/confluence/templates/lennys-state-of-me) for your
+manager (blockers and what you need, current priorities, what's on your radar) or a
+[5-15](https://lethain.com/weekly-updates/) for peers (what moved, decisions, next steps, risks).
+Edit it in the page and copy it as Markdown; past ones stay in `.ata/atualizacoes/`. Ticking a
+commitment in the page stamps the day (`✔ feito AAAA-MM-DD` under it), so the update knows what got
+done when.
+
 **Bringing your history in:** drop documents on a person's page in the window (or
 `ata anexar "Marta" notas-1on1.docx avaliacao-2025.pdf`): old 1:1 notes, performance reviews,
 career plans. md, txt, doc/docx, pdf, rtf, odt and html are read locally with what macOS ships
@@ -96,7 +105,12 @@ aligned. The Mac won't idle-sleep while recording, and if the app or the Mac cra
 recording is kept and can be processed later.
 
 The menu bar app also notices when another app starts using the microphone (a call starting) and
-offers to record, and nudges you to stop when the call ends.
+offers to record. A recording left running after the call stops by itself: when the call app lets
+go of the microphone, or when nobody on the call has been heard for 10 minutes (after they were
+heard for at least 30 s, so an in-person meeting isn't cut), or at 5 hours, the app warns and stops
+2 minutes later unless you choose *Continuar a gravar*. It notes where the call ended
+(`fim_segundos` in the recording's `meta.json`), and processing keeps only up to there, leaving
+out the room noise that came after.
 
 ## Requirements
 
@@ -177,6 +191,8 @@ ata name reunioes/<note>.md "Pessoa 2" "Marta"   # name a voice; recognized from
 ata apagar reunioes/<note>.md     # delete a meeting and what it left in the second brain (→ .ata/lixo/)
 ata briefing "Marta"              # prepare a 1:1
 ata briefing --time "Checkout"    # where a team stands
+ata semana                        # this week's "State of me", for your manager
+ata semana --formato 5-15 --de 2026-11-23 --ate 2026-12-04 --para "o time"
 ata anexar "Marta" notas.docx     # keep documents about a person as context for briefings
 ata serve                         # open the window in your browser
 ```
