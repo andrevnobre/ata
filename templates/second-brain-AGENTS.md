@@ -1,7 +1,8 @@
 # Second brain
 
-A personal knowledge base of meetings, people and teams. Open Claude Code in this folder
-(`cd ~/second-brain && claude`) to ask about it.
+A personal knowledge base of meetings, people and teams. Open a coding agent in this folder
+(Claude Code, Codex, Gemini CLI…: `cd ~/second-brain && claude`) to ask about it. This file
+(AGENTS.md) is the guide for any of them; CLAUDE.md only imports it, for Claude Code.
 
 The structure (folders, frontmatter keys, section headings) is in English. The content is in
 the language each meeting was held in, so notes may be in different languages: answer in the

@@ -56,7 +56,8 @@ Plain Markdown, so it works with Obsidian, VS Code, git, or just Claude Code:
 
 ```
 ~/second-brain/
-├── CLAUDE.md            how Claude should read and answer from this folder
+├── AGENTS.md            how an agent (Claude Code, Codex…) should read and answer from this folder
+├── CLAUDE.md            "@AGENTS.md": the same guide, for Claude Code
 ├── meetings/            one note per meeting (+ audio/ with the .m4a files)
 ├── people/<name>.md     one page per person: your own notes + a timeline of every meeting with them
 ├── people/attachments/<name>/   documents about a person (old 1:1 notes, reviews…) + their extracted text
@@ -96,7 +97,7 @@ browser gets an `.ics`. Re-summarizing a meeting keeps edited, ticked and detail
 spaces, Slack channels). A meeting belongs to a team when its title names it or when the team's
 members are most of the people in it (a 1:1 with a member counts), so nothing needs tagging; you can
 also link or unlink a meeting by hand (on the meeting page, or "Ligar uma reunião" on the team's), which
-is kept as `times: [...]` in the note and survives re-summarizing. The team
+is kept as `teams: [...]` in the note and survives re-summarizing. The team
 page gathers its meetings, open commitments and decisions; *Ponto de situação* (or
 `ata briefing --time "Checkout"`) has Claude write where the team stands, reading the team's Jira
 projects, Confluence spaces and Slack channels when those are enabled.
@@ -154,7 +155,8 @@ open ~/Applications/Ata.app
 
 `install.sh` installs `ffmpeg` and `whisper-cpp`, downloads the models (~600 MB) to
 `~/.local/share/ata/models`, sets up a small virtualenv for speaker separation, builds `Ata.app` into `~/Applications`, links the `ata` CLI into
-`~/.local/bin`, and creates `~/second-brain` with a `CLAUDE.md` that explains the notes to Claude.
+`~/.local/bin`, and creates `~/second-brain` with an `AGENTS.md` that explains the notes to an agent (and a
+`CLAUDE.md` that imports it for Claude Code).
 
 On the first recording macOS asks for **Microphone** and **System Audio Recording** permissions,
 and on launch for **Calendars** (optional: used for meeting titles, invitees and 1:1 briefings).
@@ -309,7 +311,7 @@ macos/Sources/ata-rec       CLI recorder
 macos/Sources/AtaBar        menu bar app, window (WKWebView), calendar (EventKit)
 macos/scripts/build-app.sh  builds and signs Ata.app (BUNDLE=1 for a self-contained one)
 macos/scripts/make-dmg.sh   release .dmg, optionally signed and notarized
-templates/                  CLAUDE.md for the second brain
+templates/                  AGENTS.md for the second brain
 ```
 
 ## License

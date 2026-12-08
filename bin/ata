@@ -2329,13 +2329,44 @@ def migrate_v1():
             meta["end_seconds"] = meta.pop("fim_segundos")
             save_json(meta_file, meta)
 
-    # the guide for Claude Code in the brain folder: the old one described the old names
-    guide, template = BRAIN / "CLAUDE.md", REPO / "templates/second-brain-CLAUDE.md"
-    if template.exists() and (not guide.exists() or "reunioes/" in guide.read_text()):
-        if guide.exists():
-            TRASH.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(guide, TRASH / "CLAUDE.v1.md")
-        shutil.copy2(template, guide)
+    # the guide for agents in the brain folder: the old CLAUDE.md described the old names
+    old_guide = BRAIN / "CLAUDE.md"
+    if old_guide.exists() and "reunioes/" in old_guide.read_text():
+        TRASH.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(old_guide), str(TRASH / "CLAUDE.v1.md"))
+    ensure_guide()
+
+
+# The guide that tells an agent how to read the second brain lives in AGENTS.md, the name
+# most coding agents look for (Codex, Cursor, Copilot…). Claude Code reads CLAUDE.md, so that
+# one only imports AGENTS.md. Once ata talks to other LLMs through their APIs, it sends
+# AGENTS.md itself with the question, since no agent is there to read it.
+
+GUIDE = BRAIN / "AGENTS.md"
+CLAUDE_IMPORT = "@AGENTS.md\n"
+GUIDE_OLD_INTRO = """Open Claude Code in this folder
+(`cd ~/second-brain && claude`) to ask about it."""  # the CLAUDE.md of the first English template
+GUIDE_INTRO = """Open a coding agent in this folder
+(Claude Code, Codex, Gemini CLI…: `cd ~/second-brain && claude`) to ask about it. This file
+(AGENTS.md) is the guide for any of them; CLAUDE.md only imports it, for Claude Code."""
+
+
+def ensure_guide():
+    """AGENTS.md with the guide, CLAUDE.md importing it. A CLAUDE.md written before (by
+    hand or by an older ata) becomes AGENTS.md, keeping whatever was added to it."""
+    claude = BRAIN / "CLAUDE.md"
+    if GUIDE.exists() or not BRAIN.is_dir():
+        if GUIDE.exists() and not claude.exists():
+            claude.write_text(CLAUDE_IMPORT)
+        return
+    template = REPO / "templates/second-brain-AGENTS.md"
+    if claude.exists() and claude.read_text().strip() not in ("", CLAUDE_IMPORT.strip()):
+        GUIDE.write_text(claude.read_text().replace(GUIDE_OLD_INTRO, GUIDE_INTRO))
+    elif template.exists():
+        shutil.copy2(template, GUIDE)
+    else:
+        return
+    claude.write_text(CLAUDE_IMPORT)
 
 
 def ensure_brain(backup=True):
@@ -2344,6 +2375,7 @@ def ensure_brain(backup=True):
     if BRAIN_INFO.exists() and brain_schema() >= SCHEMA:
         if brain_schema() > SCHEMA:
             sys.exit(f"{BRAIN} foi escrito por uma versão mais nova do ata; atualiza o ata")
+        ensure_guide()
         return
     import fcntl
     STATE.mkdir(parents=True, exist_ok=True)
@@ -2361,6 +2393,7 @@ def ensure_brain(backup=True):
                 info["backup"] = str(zip_path)
             migrate_v1()
             info["migrated"] = {"from": 1, "at": f"{dt.datetime.now():%Y-%m-%d %H:%M}"}
+        ensure_guide()
         save_json(BRAIN_INFO, info)
     (STATE / "migrate.lock").unlink(missing_ok=True)
 

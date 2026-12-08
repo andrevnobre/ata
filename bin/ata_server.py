@@ -707,6 +707,8 @@ def ask(question, session=None):
         if ata.GOOGLE:
             question += ("\n\n(Podes ler ficheiros do Google Drive e Google Docs, por exemplo os que vêm em "
                          "ligações; só ler, nunca editar, partilhar ou pedir acesso.)")
+    # Run inside the brain: Claude Code loads CLAUDE.md there, which imports AGENTS.md, the
+    # guide to the folder. (A provider without an agent will have to send ata.GUIDE itself.)
     out = subprocess.run(cmd, env=ata.claude_env(), input=question, capture_output=True, text=True,
                          timeout=900, cwd=str(ata.BRAIN))
     if out.returncode != 0 or not out.stdout.strip():

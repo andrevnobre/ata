@@ -46,7 +46,12 @@ ln -sf "$HERE/bin/ata" "$HOME/.local/bin/ata"
 
 step "Setting up the second brain at $BRAIN"
 mkdir -p "$BRAIN/meetings/audio" "$BRAIN/people"
-[[ -f "$BRAIN/CLAUDE.md" ]] || cp "$HERE/templates/second-brain-CLAUDE.md" "$BRAIN/CLAUDE.md"
+# AGENTS.md: how an agent should read the folder; CLAUDE.md imports it for Claude Code.
+# (An existing brain without AGENTS.md gets it from `ata` itself, keeping its CLAUDE.md's text.)
+[[ -e "$BRAIN/AGENTS.md" || -e "$BRAIN/CLAUDE.md" ]] || {
+  cp "$HERE/templates/second-brain-AGENTS.md" "$BRAIN/AGENTS.md"
+  printf '@AGENTS.md\n' > "$BRAIN/CLAUDE.md"
+}
 [[ -f "$BRAIN/.gitignore" ]] || printf ".ata/\nmeetings/audio/\n.DS_Store\n" > "$BRAIN/.gitignore"
 
 command -v claude >/dev/null || echo "note: Claude Code (claude) not found; notes will have the transcript but no summary. https://claude.com/claude-code"
