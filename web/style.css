@@ -293,3 +293,21 @@ details.menu > summary::-webkit-details-marker { display: none; }
 .update-grid .list .item { text-decoration: none; color: inherit; }
 .update-grid .list .item.on .title, .update-grid .list .item:hover .title { color: var(--accent); }
 @media (max-width: 900px) { .update-grid { grid-template-columns: 1fr; } }
+
+.same-list { display: grid; gap: 10px; margin-bottom: 8px; }
+.card.same { border-color: var(--warn); background: linear-gradient(var(--warn-soft), var(--warn-soft)) left / 3px 100% no-repeat, var(--panel); }
+.card.same a { color: inherit; }
+.card.same .same-row { margin-top: 8px; gap: 8px; align-items: center; flex-wrap: wrap; }
+.review { margin-bottom: 26px; }
+.review .hint { margin-top: -4px; }
+.review-card { margin-bottom: 10px; gap: 8px; align-items: center; flex-wrap: wrap; }
+.review-card .body { flex: 1; min-width: 240px; }
+.review-card ul { margin: 4px 0 0; }
+.review-card .quote { margin: 2px 0 6px; font-style: italic; }
+.review-card .actions { margin-top: 10px; gap: 8px; }
+.voice-row { border-top: 1px solid var(--line); padding: 10px 0 4px; margin-top: 8px; }
+.voice-row .row { gap: 8px; align-items: center; flex-wrap: wrap; }
+.voice-label { min-width: 80px; }
+.chip.pick { border: 1px solid var(--line); cursor: pointer; }
+.chip.pick:hover { border-color: var(--accent); color: var(--accent); }
+a.card.review-banner { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 16px 0 4px; border-color: var(--warn); color: inherit; }

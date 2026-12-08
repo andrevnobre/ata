@@ -126,6 +126,47 @@ function actionCard(a, key) {
 window.addEventListener("dragover", (ev) => ev.preventDefault());
 window.addEventListener("drop", (ev) => ev.preventDefault());
 
+// "Inês" from a meeting and "Inês Souza" already in the brain: ask once, then fold
+// the short page into the full one (the short name stays as an alias).
+function sameQuestions(list) {
+  const who = (p) => `${esc(p.papel || "")}${p.papel ? " · " : ""}${p.reunioes} ${p.reunioes === 1 ? "reunião" : "reuniões"}`;
+  return list.map((d) => `<div class="card same" data-de="${esc(d.pessoa.slug)}">
+    <div><a href="#/pessoa/${encodeURIComponent(d.pessoa.slug)}" class="name">${esc(d.pessoa.nome)}</a>
+      <span class="muted small">· ${who(d.pessoa)}${d.pessoa.ultima ? `, a última “${esc(d.pessoa.ultima.titulo)}” ${ago(d.pessoa.ultima.date)}` : ""}</span></div>
+    ${d.candidatos.map((c) => `<div class="row same-row">
+      <span>é <a href="#/pessoa/${encodeURIComponent(c.slug)}"><b>${esc(c.nome)}</b></a>
+        <span class="muted small">(${who(c)})</span>?${c.motivo ? ` <span class="chip">${esc(c.motivo)}</span>` : ""}</span><span class="spacer"></span>
+      <button class="btn primary" data-sim="${esc(c.slug)}">Sim, juntar</button>
+      <button class="btn" data-nao="${esc(c.slug)}">Não</button></div>`).join("")}
+  </div>`).join("");
+}
+
+function bindSame(el, list, after) {
+  el.onclick = async (e) => {
+    const b = e.target.closest("button[data-sim], button[data-nao]");
+    if (!b) return;
+    const de = b.closest("[data-de]").dataset.de;
+    const d = list.find((x) => x.pessoa.slug === de);
+    const c = d.candidatos.find((x) => x.slug === (b.dataset.sim || b.dataset.nao));
+    b.disabled = true;
+    try {
+      if (b.dataset.sim) {
+        await api("people/juntar", { de, para: c.slug });
+        toast(`${d.pessoa.nome} juntou-se a ${c.nome}; “${d.pessoa.nome}” fica como outro nome`);
+      } else {
+        await api("people/distintos", { a: de, b: c.slug });
+        toast(`Ok, ${d.pessoa.nome} e ${c.nome} são pessoas diferentes`);
+      }
+      refreshReviewCount();
+      after(b.dataset.sim ? { de, para: c.slug } : null);
+    } catch (err) { toast(err.message, true); b.disabled = false; }
+  };
+}
+
+function refreshReviewCount() {
+  api("rever/total").then((r) => ($("#nav-rever").textContent = r.total || ""), () => {});
+}
+
 // ------------------------------------------------------------------ views
 
 const views = {
@@ -182,6 +223,7 @@ const views = {
         <div class="card stat"><b>${o.team.length}</b><span>pessoas</span></div>
         ${teamCount}
       </div>
+      <div id="same"></div>
       ${!o.team.length ? `<h2>Pessoas</h2><div class="empty">Ainda não há pessoas. Aparecem sozinhas depois das reuniões, ou adiciona com “+ Pessoa”.</div>` : `
         <div class="row people-bar">
           <input type="search" id="people-filter" placeholder="Filtrar ${o.team.length} pessoas por nome, papel ou time…" autocomplete="off">
@@ -193,6 +235,13 @@ const views = {
       ${meetingList(o.reunioes)}
       <p><a href="#/reunioes" class="muted small">Ver todas →</a></p>
     </div>`;
+    api("rever/total").then((r) => {
+      $("#nav-rever").textContent = r.total || "";
+      if (r.total && $("#same")) $("#same").innerHTML = `<a class="card review-banner" href="#/rever">
+        <b>${r.total} ${r.total === 1 ? "coisa" : "coisas"} para rever</b>
+        <span class="muted small">vozes sem nome, pessoas repetidas, compromissos que parecem feitos… Um clique cada.</span>
+        <span class="spacer"></span><span>Rever →</span></a>`;
+    }).catch(() => {});
     if ($("#people")) {
       renderPeople();
       const filter = $("#people-filter");
@@ -215,6 +264,138 @@ const views = {
       if (!nome) return;
       try { const r = await api("people/add", { nome }); location.hash = "#/pessoa/" + r.slug; }
       catch (e) { toast(e.message, true); }
+    };
+  },
+
+  async rever() {
+    const r = await api("rever");
+    const y = window.scrollY;
+    $("#nav-rever").textContent = r.total || "";
+    const sec = (title, hint, body) => `<section class="review"><h2>${title}</h2>${hint ? `<p class="muted small hint">${hint}</p>` : ""}${body}</section>`;
+    const when = (d) => d ? fmtDate(String(d).slice(0, 10)) : "";
+    const meetingLink = (stem, titulo) => stem ? `<a href="#/reuniao/${encodeURIComponent(stem)}">${esc(titulo || "reunião")}</a>` : "";
+    const parts = [];
+    if (r.vozes.length) parts.push(sec(`Vozes por identificar <span class="muted small">${r.vozes.reduce((n, v) => n + v.falantes.length, 0)}</span>`,
+      "Diz quem é cada voz: o Ata aprende-a para as próximas reuniões e passa-lhe o que “Pessoa N” ficou de fazer. Os nomes sugeridos vêm do convite e dos participantes.",
+      r.vozes.map((v) => `<div class="card review-card" data-voices="${esc(v.stem)}">
+        <div class="row"><b>${meetingLink(v.stem, v.titulo)}</b><span class="muted small">${when(v.data)}</span>
+          ${v.compromissos ? `<span class="chip accent">${v.compromissos} compromisso${v.compromissos > 1 ? "s" : ""} sem dono</span>` : ""}</div>
+        ${v.falantes.map((f) => `<div class="voice-row" data-label="${esc(f.label)}">
+          <div class="row"><b class="voice-label">${esc(f.label)}</b>${sourceChip(f.source)}
+            <a class="muted small" href="#/reuniao/${encodeURIComponent(v.stem)}?t=${f.t}" title="Ouvir">▶ ouvir</a></div>
+          <div class="muted small quote">“${esc(f.amostra)}”</div>
+          <div class="row"><input type="text" list="rever-people" placeholder="Quem é?" value="${f.source === "claude" || f.source === "calendario" ? esc(f.label) : ""}">
+            ${v.sugestoes.map((n) => `<button class="chip pick" data-pick="${esc(n)}">${esc(n)}</button>`).join("")}</div>
+        </div>`).join("")}
+        <div class="row actions"><span class="spacer"></span>
+          <button class="btn link" data-act="ignorar" data-key="vozes:${esc(v.stem)}">Não interessa</button>
+          <button class="btn primary" data-act="vozes">Guardar nomes</button></div>
+      </div>`).join("")));
+    if (r.duplicados.length) parts.push(sec(`Serão a mesma pessoa? <span class="muted small">${r.duplicados.length}</span>`,
+      "Ao juntar, reuniões, notas, documentos e compromissos passam para uma página e o outro nome fica como alias.",
+      `<div class="same-list" id="rever-same">${sameQuestions(r.duplicados)}</div>`));
+    if (r.feitos.length) parts.push(sec(`Parecem feitos <span class="muted small">${r.feitos.length}</span>`,
+      "Numa reunião seguinte falou-se disto como já feito.",
+      r.feitos.map((c) => `<div class="card review-card row" data-id="${esc(c.id)}">
+        <div class="body"><b>${esc(c.pessoa || c.who)}</b>: ${esc(c.what)}
+          <div class="muted small quote">“${esc(c.evidencia)}” · ${meetingLink(c.fonte, "na reunião")}</div></div>
+        <button class="btn link" data-act="ignorar" data-key="feito:${esc(c.id)}">Ainda não</button>
+        <button class="btn primary" data-act="feito">Marcar feito</button></div>`).join("")));
+    if (r.atrasados.length) parts.push(sec(`Atrasados <span class="muted small">${r.atrasados.length}</span>`,
+      "Feito, mais uma semana, ou já não vale a pena.",
+      r.atrasados.map((c) => `<div class="card review-card row" data-id="${esc(c.id)}">
+        <div class="body"><b>${esc(c.pessoa || c.who)}</b>: ${esc(c.what)}
+          <div class="muted small"><span class="chip danger">até ${fmtDate(c.due)}</span> ${meetingLink(c.stem, fmtDate(c.date))}</div></div>
+        <button class="btn link danger" data-act="descartar">Descartar</button>
+        <button class="btn" data-act="adiar">+1 semana</button>
+        <button class="btn primary" data-act="feito">Feito</button></div>`).join("")));
+    if (r.mencionadas.length) parts.push(sec(`Só mencionadas <span class="muted small">${r.mencionadas.length}</span>`,
+      "Falou-se destas pessoas, mas não estavam nas reuniões, por isso não têm página. Acompanha quem interessa.",
+      r.mencionadas.map((m) => `<div class="card review-card row" data-nome="${esc(m.nome)}">
+        <div class="body"><b>${esc(m.nome)}</b> <span class="muted small">em ${m.entradas.length} ${m.entradas.length === 1 ? "reunião" : "reuniões"}</span>
+          <ul class="small muted">${m.entradas.slice(0, 2).map((e) => `<li>${meetingLink(e.stem, e.titulo)}${e.notas.length ? ": " + esc(e.notas.join(" · ")) : ""}</li>`).join("")}</ul></div>
+        <select data-act="e-alguem"><option value="">É alguém que já conheço…</option></select>
+        <button class="btn link" data-act="ignorar-nome">Ignorar</button>
+        <button class="btn primary" data-act="acompanhar">Acompanhar</button></div>`).join("")));
+    if (r.so_mencionadas.length) parts.push(sec(`Páginas de quem nunca esteve numa reunião <span class="muted small">${r.so_mencionadas.length}</span>`,
+      "O Ata criou-as porque se falou destas pessoas, mas nenhuma reunião as lista como presentes. Mantém quem acompanhas; arquivar tira a página da equipa (vai para .ata/lixo/pessoas/) e o nome deixa de criar páginas.",
+      r.so_mencionadas.map((p) => `<div class="card review-card row" data-slug="${esc(p.slug)}">
+        <div class="body"><a href="#/pessoa/${encodeURIComponent(p.slug)}"><b>${esc(p.nome)}</b></a>
+          <span class="muted small">em ${p.reunioes} ${p.reunioes === 1 ? "reunião" : "reuniões"}, nunca como participante</span>
+          ${p.notas.length ? `<div class="muted small">${esc(p.notas.join(" · "))}</div>` : ""}</div>
+        <button class="btn link" data-act="ignorar" data-key="manter:${esc(p.slug)}">Manter</button>
+        <button class="btn" data-act="arquivar">Arquivar</button></div>`).join("")));
+    if (r.times.length) parts.push(sec(`Times <span class="muted small">${r.times.length}</span>`, "",
+      r.times.map((t) => t.tipo === "membro" ? `<div class="card review-card row" data-key="${esc(t.chave)}">
+        <div class="body"><a href="#/pessoa/${encodeURIComponent(t.pessoa.slug)}"><b>${esc(t.pessoa.nome)}</b></a> esteve em ${t.reunioes} reuniões de
+          <a href="#/time/${encodeURIComponent(t.time.slug)}">${esc(t.time.nome)}</a> e não está em nenhum time.</div>
+        <button class="btn link" data-act="ignorar" data-key="${esc(t.chave)}">Não</button>
+        <button class="btn primary" data-act="membro" data-p="${esc(t.pessoa.slug)}" data-t="${esc(t.time.slug)}">Pôr em ${esc(t.time.nome)}</button></div>`
+      : `<div class="card review-card row" data-key="${esc(t.chave)}">
+        <div class="body">${meetingLink(t.reuniao.stem, t.reuniao.titulo)} <span class="muted small">${when(t.reuniao.data)}</span>:
+          ${t.pessoas} de ${t.total} pessoas são de <a href="#/time/${encodeURIComponent(t.time.slug)}">${esc(t.time.nome)}</a>.</div>
+        <button class="btn link" data-act="ignorar" data-key="${esc(t.chave)}">Não</button>
+        <button class="btn primary" data-act="ligar" data-stem="${esc(t.reuniao.stem)}" data-t="${esc(t.time.slug)}">Ligar a ${esc(t.time.nome)}</button></div>`).join("")));
+    app.innerHTML = `<div class="page">
+      <div class="header"><div class="titles"><h1>Para rever</h1>
+        <div class="muted">O que o Ata não teve certeza. Responde uma vez e ele lembra-se.</div></div></div>
+      ${parts.join("") || `<div class="empty">Nada para rever. ✓</div>`}
+      <datalist id="rever-people"></datalist></div>`;
+    window.scrollTo(0, y);
+    const again = () => views.rever();
+    api("people").then((ps) => {
+      $("#rever-people").innerHTML = ps.map((p) => `<option value="${esc(p.nome)}">`).join("");
+      app.querySelectorAll("select[data-act=e-alguem]").forEach((sel) => (sel.innerHTML += ps
+        .map((p) => `<option value="${esc(p.slug)}">${esc(p.nome)}</option>`).join("")));
+    });
+    if ($("#rever-same")) bindSame($("#rever-same"), r.duplicados, again);
+    app.querySelectorAll("select[data-act=e-alguem]").forEach((sel) => sel.onchange = async () => {
+      if (!sel.value) return;
+      const nome = sel.closest("[data-nome]").dataset.nome;
+      try {
+        await api("mencionadas/juntar", { nome, slug: sel.value });
+        toast(`${nome} ligado a ${sel.selectedOptions[0].textContent}`);
+        refreshReviewCount(); again();
+      } catch (e) { toast(e.message, true); }
+    });
+    $(".page", app).onclick = async (e) => {
+      const pick = e.target.closest("[data-pick]");
+      if (pick) { $("input", pick.closest(".voice-row")).value = pick.dataset.pick; return; }
+      const b = e.target.closest("button[data-act]");
+      if (!b) return;
+      const card = b.closest(".review-card");
+      const act = b.dataset.act;
+      const id = card?.dataset.id, nome = card?.dataset.nome, slug = card?.dataset.slug;
+      let done = () => {};
+      try {
+        if (act === "vozes") {
+          const nomes = [...card.querySelectorAll(".voice-row")].map((row) => ({ label: row.dataset.label, name: $("input", row).value.trim() }))
+            .filter((x) => x.name);
+          if (!nomes.length) return toast("Escreve ou escolhe pelo menos um nome", true);
+          done = busy(b, "A guardar e a resumir… (~30 s)");
+          await api("speaker", { stem: card.dataset.voices, nomes });
+          toast("Vozes guardadas");
+        } else if (act === "ignorar") await api("rever/ignorar", { chave: b.dataset.key });
+        else if (act === "feito") { await api("commitments/toggle", { id }); toast("Marcado como feito"); }
+        else if (act === "adiar") { await api("commitments/adiar", { id, dias: 7 }); toast("Mais uma semana"); }
+        else if (act === "descartar") {
+          if (!confirm("Apagar este compromisso?")) return;
+          await api("commitments/delete", { id });
+        } else if (act === "acompanhar") {
+          const res = await api("mencionadas/acompanhar", { nome });
+          toast(`${nome} tem agora uma página`);
+          if (res.slug) refreshReviewCount();
+        } else if (act === "ignorar-nome") { await api("mencionadas/ignorar", { nome }); toast(`Não vou criar página para ${nome}`); }
+        else if (act === "arquivar") { await api("people/arquivar", { slug }); toast("Arquivado"); }
+        else if (act === "membro") { await api("teams/membership", { pessoa: b.dataset.p, time: b.dataset.t, membro: true }); toast("Adicionado ao time"); }
+        else if (act === "ligar") {
+          const m = await api("meeting/" + b.dataset.stem);
+          await api(`meeting/${b.dataset.stem}/times`, { times: [...m.times.map((x) => x.slug), b.dataset.t] });
+          toast("Reunião ligada ao time");
+        }
+        refreshReviewCount();
+        again();
+      } catch (err) { toast(err.message, true); done(); }
     };
   },
 
@@ -373,6 +554,7 @@ const views = {
           `<a class="chip accent" href="#/time/${encodeURIComponent(t.slug)}">${esc(t.nome)}</a>`).join("")}${p.sinais.map((s) => `<span class="chip warn">${esc(s)}</span>`).join("")}</div>
       </div>
       <button class="btn primary" id="brief">Preparar 1:1</button></div>
+      <div id="same"></div>
       <div id="briefing">${p.briefing ? briefingCard(p.briefing) : ""}</div>
       <div class="grid2">
         <section>
@@ -413,10 +595,40 @@ const views = {
             <label class="item"><span class="body">Email <span class="muted small">(liga ao calendário)</span></span><input type="email" id="email" value="${esc(p.email)}"></label>
             <label class="item"><span class="body">Outros nomes <span class="muted small">(separados por vírgula)</span></span><input type="text" id="aliases" value="${esc(p.aliases.join(", "))}"></label>
           </div>
-          <div class="row" style="margin-top:10px"><span class="spacer"></span><button class="btn" id="save">Guardar</button></div>
+          <div class="row" style="margin-top:10px">
+            <select id="merge-into" title="Quando esta página e outra são a mesma pessoa"><option value="">Juntar a outra pessoa…</option></select>
+            <span class="spacer"></span><button class="btn" id="save">Guardar</button></div>
         </section>
       </div></div>`;
     bindCommitments();
+    api("people/duplicados").then((ds) => {
+      const mine = ds.map((d) => d.pessoa.slug === slug ? d : { ...d, candidatos: d.candidatos.filter((c) => c.slug === slug) })
+        .filter((d) => d.candidatos.length);
+      if (!mine.length) return;
+      $("#same").innerHTML = `<h2>Serão a mesma pessoa?</h2><div class="same-list">${sameQuestions(mine)}</div>`;
+      bindSame($("#same"), mine, (merged) => {
+        if (merged && merged.de === slug) location.hash = "#/pessoa/" + encodeURIComponent(merged.para);
+        else route();
+      });
+    }).catch(() => {});
+    api("people").then((all) => {
+      $("#merge-into").innerHTML = `<option value="">Juntar a outra pessoa…</option>` + all.filter((q) => q.slug !== slug)
+        .map((q) => `<option value="${esc(q.slug)}">${esc(q.nome)}</option>`).join("");
+    });
+    $("#merge-into").onchange = async (e) => {
+      const q = [...e.target.options].find((o) => o.value === e.target.value);
+      if (!q || !q.value) return;
+      if (!confirm(`“${p.nome}” e “${q.textContent}” são a mesma pessoa?\n\nAs reuniões, notas, documentos, times e compromissos de “${p.nome}” passam para “${q.textContent}”, e “${p.nome}” fica como outro nome de “${q.textContent}”.`)) {
+        e.target.value = "";
+        return;
+      }
+      try {
+        await api("people/juntar", { de: slug, para: q.value });
+        toast(`Juntado a ${q.textContent}`);
+        refreshReviewCount();
+        location.hash = "#/pessoa/" + encodeURIComponent(q.value);
+      } catch (err) { toast(err.message, true); e.target.value = ""; }
+    };
     $("#save").onclick = async () => {
       try {
         await api("person/" + slug, {
@@ -532,7 +744,7 @@ const views = {
                 ${sourceChip(f.source)}
                 <span class="spacer"></span>
                 ${f.source === "confirmado" ? "" : `
-                  ${f.source === "claude" ? `<button class="btn" data-confirm>Confirmar</button>` : ""}
+                  ${f.source === "claude" || f.source === "calendario" ? `<button class="btn" data-confirm>Confirmar</button>` : ""}
                   <input type="text" placeholder="${f.label.startsWith("Pessoa") ? "Quem é?" : "Corrigir nome"}" list="people-list">
                   <button class="btn" data-name>OK</button>`}
               </div>`).join("")}
@@ -602,7 +814,8 @@ const views = {
     }
     api("people").then((ps) => {
       const dl = $("#people-list");
-      if (dl) dl.innerHTML = ps.map((p) => `<option value="${esc(p.nome)}">`).join("");
+      if (dl) dl.innerHTML = [...new Set([...(m.convidados || []), ...ps.map((p) => p.nome)])]
+        .map((n) => `<option value="${esc(n)}">`).join("");
     });
     const rename = async (row, name, btn) => {
       if (!name) return;
@@ -657,7 +870,7 @@ const views = {
     const render = () => {
       const list = all.filter((c) => filter === "todos" || (filter === "abertos" ? !c.done : filter === "atrasados" ? c.overdue : c.done));
       const groups = {};
-      for (const c of list) (groups[c.who] ||= []).push(c);
+      for (const c of list) (groups[c.pessoa || c.who] ||= []).push(c);
       const names = Object.keys(groups).sort((a, b) =>
         (isOwner(b, state.owner) - isOwner(a, state.owner)) || a.localeCompare(b));
       $("#groups").innerHTML = names.length ? names.map((n) =>
@@ -1115,6 +1328,7 @@ function sourceChip(source) {
     voz: `<span class="chip ok" title="Reconhecida pela voz">✓ voz conhecida</span>`,
     confirmado: `<span class="chip ok">✓ confirmado</span>`,
     claude: `<span class="chip warn" title="Deduzido pelo Claude a partir da conversa">deduzido</span>`,
+    calendario: `<span class="chip warn" title="1:1 no calendário: a outra voz deve ser do convidado">pelo calendário</span>`,
     desconhecido: `<span class="chip">por identificar</span>`,
     "sem-voz": `<span class="chip" title="Reunião anterior às impressões de voz: o nome fica só nesta reunião">por identificar · sem voz</span>`,
   }[source] || "";
@@ -1185,4 +1399,5 @@ api("overview").then((o) => {
   $("#brain-path").textContent = o.brain;
   $("#nav-abertos").textContent = o.abertos || "";
 }).catch(() => {});
+refreshReviewCount();
 route();

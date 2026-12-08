@@ -113,6 +113,14 @@ def commitments():
     if not ata.COMMITMENTS.exists():
         return []
     today = f"{dt.date.today():%Y-%m-%d}"
+    known = ata.people()
+    canon = {}
+
+    def person_of(who):  # "Inês" and "Inês Souza" are one group in the page
+        if who not in canon:
+            p = None if ata.is_owner(who) else ata.find_person(who, known)
+            canon[who] = (p["nome"], p["path"].stem) if p else (who, None)
+        return canon[who]
     out = []
     for line, details in ata.commitment_blocks(ata.COMMITMENTS.read_text().splitlines()):
         m = COMMITMENT.match(line)
@@ -121,6 +129,7 @@ def commitments():
         done, who, what, due, stem, label = m.groups()
         body = [d.strip() for d in details]
         out.append({"id": line_id(line), "done": done != " ", "who": who.strip(), "what": what.strip(),
+                    "pessoa": person_of(who.strip())[0], "slug": person_of(who.strip())[1],
                     "due": due, "overdue": bool(due and done == " " and due < today),
                     "stem": stem, "date": label or (stem or "")[:10],
                     "details": "\n".join(d for d in body if not d.startswith((CALENDAR_MARK, ata.DONE_MARK))),
@@ -359,6 +368,176 @@ def find_slug(slug):
         if p["path"].stem == slug:
             return p
     return None
+
+
+def duplicates():
+    """Pages that look like someone else's, for the "same person?" question."""
+    def brief(p):
+        text = p["path"].read_text()
+        entries = timeline(text)
+        return {"slug": p["path"].stem, "nome": p["nome"], "aliases": p["aliases"],
+                "papel": ata.frontmatter(text).get("papel") or "", "reunioes": len(entries),
+                "ultima": entries[0] if entries else None}
+    return [{"pessoa": brief(p), "candidatos": [dict(brief(q), motivo=why) for q, why in cands]}
+            for p, cands in ata.duplicate_suggestions()]
+
+
+# ---------------------------------------------------------------- para rever
+#
+# Everything ata wasn't sure about, as questions answered with one click: the same
+# person twice, voices without a name, people only mentioned, commitments that look
+# done or are late, people and meetings that look like they belong to a team. An
+# answer either changes the files or is remembered (.ata/rever-ignorado.json) so the
+# same question doesn't come back.
+
+def review_ignored():
+    return set(ata.load_json(ata.BRAIN / ".ata" / "rever-ignorado.json", []))
+
+
+def review_ignore(key):
+    with LOCK:
+        f = ata.BRAIN / ".ata" / "rever-ignorado.json"
+        ata.save_json(f, sorted(review_ignored() | {str(key)}))
+
+
+PENDING_VOICE = ("desconhecido", "claude", "calendario", "sem-voz")
+
+
+def review_voices(ignored, known, all_c):
+    out = []
+    for f in sorted(ata.MEETINGS.glob("*.md"), reverse=True)[:60]:
+        stem = f.stem
+        if f"vozes:{stem}" in ignored:
+            continue
+        text = f.read_text()
+        voices = ata.load_json(ata.SPEAKERS / f"{stem}.json", {})
+        lines = transcript(text)
+        said = {}
+        for l in lines:
+            said.setdefault(l["who"], []).append(l)
+        labels = {k: v.get("source", "") for k, v in voices.items() if v.get("source") in PENDING_VOICE and k in said}
+        for who in said:
+            if re.fullmatch(r"Pessoa \d+", who) and who not in voices:
+                labels[who] = "sem-voz"
+        if not labels:
+            continue
+        fm = ata.frontmatter(text)
+        named = {k for k, v in voices.items() if v.get("source") in ("voz", "confirmado")}
+        options = [g["nome"] for g in ata.note_guests(fm)]
+        for n in fm.get("participantes") or []:
+            p = ata.find_person(n, known)
+            name = p["nome"] if p else n
+            if isinstance(n, str) and not ata.is_owner(n) and not re.fullmatch(r"Pessoa \d+|Outros", n):
+                options.append(name)
+        link = f"[[reunioes/{stem}|"  # meetings from before invitees were kept: whoever it mentions
+        options += [p["nome"] for p in known if link in p["path"].read_text()]
+        options = [o for o in dict.fromkeys(options) if o not in named]
+        open_ = sum(1 for c in all_c if not c["done"] and c["stem"] == stem and c["who"] in labels)
+        out.append({"stem": stem, "titulo": fm.get("titulo") or stem, "data": fm.get("data", ""),
+                    "compromissos": open_, "sugestoes": options,
+                    "falantes": [{"label": k, "source": src, "t": said[k][0]["t"],
+                                  "amostra": " ".join(l["text"] for l in sorted(said[k], key=lambda l: -len(l["text"]))[:2])[:220]}
+                                 for k, src in sorted(labels.items())]})
+    return out
+
+
+def participations(known):
+    """slug -> number of meetings the person was listed as present in."""
+    count = {}
+    for f in ata.MEETINGS.glob("*.md"):
+        for n in ata.frontmatter(f.read_text()).get("participantes") or []:
+            p = ata.find_person(n, known) if isinstance(n, str) else None
+            if p:
+                count[p["path"].stem] = count.get(p["path"].stem, 0) + 1
+    return count
+
+
+def review_only_mentioned(ignored, known, all_teams):
+    """Pages ata made for someone who was only talked about, and nobody has touched since."""
+    present = participations(known)
+    in_team = set()
+    for t in all_teams:
+        in_team |= ata.team_member_keys(t, known)
+    out = []
+    for p in known:
+        slug = p["path"].stem
+        if present.get(slug) or f"manter:{slug}" in ignored or ata.person_keys(p) & in_team:
+            continue
+        text = p["path"].read_text()
+        entries = timeline(text)
+        if not entries or p.get("email") or person_notes(text) or ata.attachments(p):
+            continue  # added by hand, or something was written about them
+        out.append({"slug": slug, "nome": p["nome"], "reunioes": len(entries),
+                    "notas": [n for e in entries[:2] for n in e["notas"]][:3]})
+    return out
+
+
+def review_teams(ignored, known, all_teams):
+    """People who keep showing up in a team's meetings without being in any team, and
+    recent meetings without a team whose people are mostly from one."""
+    out = []
+    if not all_teams:
+        return out
+    in_any = set()
+    for t in all_teams:
+        in_any |= ata.team_member_keys(t, known)
+    for t in all_teams:
+        seen = {}
+        for stem, _, _ in ata.team_meetings(t, all_teams, known):
+            for n in ata.frontmatter((ata.MEETINGS / f"{stem}.md").read_text()).get("participantes") or []:
+                p = ata.find_person(n, known) if isinstance(n, str) else None
+                if p and not ata.is_owner(p["nome"]) and not (ata.person_keys(p) & in_any):
+                    seen[p["path"].stem] = (p, seen.get(p["path"].stem, (p, 0))[1] + 1)
+        for slug, (p, n) in seen.items():
+            if n >= 2 and f"time:{slug}:{t['slug']}" not in ignored:
+                out.append({"tipo": "membro", "chave": f"time:{slug}:{t['slug']}", "pessoa": {"slug": slug, "nome": p["nome"]},
+                            "time": {"slug": t["slug"], "nome": t["nome"]}, "reunioes": n})
+    since = f"{dt.date.today() - dt.timedelta(days=30):%Y-%m-%d}"
+    for m in meetings(with_teams=True):
+        if m["times"] or m["times_manual"] is not None or m["data"][:10] < since or f"reuniao:{m['stem']}" in ignored:
+            continue
+        others = [ata.find_person(n, known) for n in m["participantes"] if isinstance(n, str) and not ata.is_owner(n)]
+        others = [p for p in others if p]
+        best = max(all_teams, key=lambda t: sum(1 for p in others if ata.person_keys(p) & ata.team_member_keys(t, known)))
+        hits = sum(1 for p in others if ata.person_keys(p) & ata.team_member_keys(best, known))
+        if hits:
+            out.append({"tipo": "reuniao", "chave": f"reuniao:{m['stem']}", "reuniao": {"stem": m["stem"], "titulo": m["titulo"], "data": m["data"]},
+                        "time": {"slug": best["slug"], "nome": best["nome"]}, "pessoas": hits, "total": len(others)})
+    return out
+
+
+def review():
+    ignored = review_ignored()
+    known, all_teams = ata.people(), ata.teams()
+    all_c = commitments()
+    by_line = {c["id"]: c for c in all_c if not c["done"]}
+    feitos = []
+    for sug in ata.load_json(ata.DONE_SUGGESTIONS, []):
+        c = by_line.get(line_id(sug.get("linha", "")))
+        if c and f"feito:{c['id']}" not in ignored:
+            feitos.append(dict(c, evidencia=sug.get("evidencia", ""), fonte=sug.get("stem")))
+    seen_feitos = {c["id"] for c in feitos}
+    mentions = ata.load_json(ata.MENTIONS, {})
+    data = {
+        "duplicados": duplicates(),
+        "vozes": review_voices(ignored, known, all_c),
+        "mencionadas": sorted(({"nome": k, "entradas": v} for k, v in mentions.items()),
+                              key=lambda x: (-len(x["entradas"]), x["nome"])),
+        "so_mencionadas": review_only_mentioned(ignored, known, all_teams),
+        "feitos": feitos,
+        "atrasados": [c for c in all_c if c["overdue"] and c["id"] not in seen_feitos],
+        "times": review_teams(ignored, known, all_teams),
+    }
+    data["total"] = sum(len(v) for v in data.values())
+    return data
+
+
+def postpone(cid, days=7):
+    c = next((c for c in commitments() if c["id"] == cid), None)
+    if c is None:
+        raise KeyError("compromisso não encontrado")
+    due = max(dt.date.today(), dt.date.fromisoformat(c["due"]) if c["due"] else dt.date.today()) + dt.timedelta(days=days)
+    return edit_commitment(cid, c["who"], c["what"], f"{due:%Y-%m-%d}", c["details"])
 
 
 def search(q):
@@ -633,6 +812,7 @@ class Handler(BaseHTTPRequestHandler):
             data["audio"] = ata.frontmatter(text).get("audio", "")
             voices = ata.load_json(ata.SPEAKERS / f"{stem}.json", {})
             data["falantes"] = [{"label": k, "source": v.get("source", "")} for k, v in voices.items()]
+            data["convidados"] = [g["nome"] for g in ata.note_guests(ata.frontmatter(text))]
             # meetings from before voice prints: still let "Pessoa N" be named
             for label in sorted({l["who"] for l in data["transcricao"]}):
                 if re.fullmatch(r"Pessoa \d+", label) and label not in voices:
@@ -667,6 +847,12 @@ class Handler(BaseHTTPRequestHandler):
                             "titulo": m.group(2) if m else head,
                             "decisoes": [l[2:] for l in body.splitlines() if l.startswith("- ")]})
             return out
+        if route == "people/duplicados":
+            return duplicates()
+        if route == "rever":
+            return review()
+        if route == "rever/total":
+            return {"total": review()["total"]}
         if route == "people":
             return [{"slug": p["path"].stem, "nome": p["nome"], "aliases": p["aliases"]} for p in ata.people()]
         if route == "teams":
@@ -837,6 +1023,51 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True}
         if route == "people/add":
             return {"slug": add_person(body.get("nome", ""))}
+        if route == "people/juntar":  # {"de": slug, "para": slug}: they are the same person
+            src, dst = find_slug(body.get("de", "")), find_slug(body.get("para", ""))
+            if src is None or dst is None:
+                raise KeyError("pessoa não encontrada")
+            with LOCK:
+                ata.merge_people(src, dst)
+            return {"slug": dst["path"].stem}
+        if route == "rever/ignorar":  # {"chave"}: don't ask this again
+            review_ignore(body.get("chave", ""))
+            return {"ok": True}
+        if route == "mencionadas/acompanhar":  # {"nome"}: give them a page
+            with LOCK:
+                p = ata.follow_mention(body.get("nome", ""))
+            return {"slug": p["path"].stem if p else None}
+        if route == "mencionadas/juntar":  # {"nome", "slug"}: the mentioned name is someone with a page
+            p = find_slug(body.get("slug", ""))
+            nome = str(body.get("nome", "")).strip()
+            if p is None or not nome:
+                raise KeyError("pessoa não encontrada")
+            with LOCK:
+                if ata.slugify(nome) not in ata.person_keys(p):
+                    text = p["path"].read_text()
+                    p["path"].write_text(ata.put_frontmatter(text, "aliases", ata.yaml_list([*p["aliases"], nome])))
+                ata.follow_mention(nome)
+            return {"slug": p["path"].stem}
+        if route == "mencionadas/ignorar":  # {"nome"}: never make a page for this name
+            with LOCK:
+                ata.ignore_name(body.get("nome", ""))
+            return {"ok": True}
+        if route == "people/arquivar":  # {"slug"}
+            p = find_slug(body.get("slug", ""))
+            if p is None:
+                raise KeyError("pessoa não encontrada")
+            with LOCK:
+                ata.archive_person(p)
+            return {"ok": True}
+        if route == "commitments/adiar":  # {"id", "dias"}
+            return {"id": postpone(body.get("id", ""), int(body.get("dias") or 7))}
+        if route == "people/distintos":  # {"a": slug, "b": slug}: not the same person, don't ask again
+            a, b = find_slug(body.get("a", "")), find_slug(body.get("b", ""))
+            if a is None or b is None:
+                raise KeyError("pessoa não encontrada")
+            with LOCK:
+                ata.mark_distinct(a["path"].stem, b["path"].stem)
+            return {"ok": True}
         if route == "updates/gerar":
             de, ate = body.get("de", ""), body.get("ate", "")
             if not (re.fullmatch(r"\d{4}-\d{2}-\d{2}", de) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", ate)):
@@ -861,10 +1092,14 @@ class Handler(BaseHTTPRequestHandler):
             note = ata.MEETINGS / f"{body.get('stem', '')}.md"
             if not note.exists() or "/" in body.get("stem", ""):
                 raise KeyError("reunião não encontrada")
-            label, name = body.get("label", "").strip(), body.get("name", "").strip()
-            if not label or not name:
-                raise ValueError("falta o nome")
-            run_ata("name", str(note), label, name)
+            pairs = body.get("nomes") if isinstance(body.get("nomes"), list) else [body]
+            args = []
+            for x in pairs:
+                label, name = str(x.get("label", "")).strip(), str(x.get("name", "")).strip()
+                if not label or not name:
+                    raise ValueError("falta o nome")
+                args += [label, name]
+            run_ata("name", str(note), *args)
             return {"ok": True}
         if route == "refresh":
             note = ata.MEETINGS / f"{body.get('stem', '')}.md"

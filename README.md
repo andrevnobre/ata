@@ -65,6 +65,22 @@ Plain Markdown, so it works with Obsidian, VS Code, git, or just Claude Code:
 
 Every automatic entry links back to its meeting, and ata never rewrites the "Notas" section of a
 person's page (it only appends a dated line when you confirm one proposed in *Perguntar*). Add other spellings of a name to `aliases` so future meetings land on the same page.
+
+**Who is who.** The calendar invite is the source of truth: invitees (name and email) are kept in
+the meeting note (`convidados`), so when the conversation only says "Inês", the page is
+"Inês Souza", gets her email, and keeps "Inês" as an alias. In a 1:1 the one unknown voice is taken
+to be the invitee (until you confirm). People who were only talked about don't get a page: they wait
+in *Para rever* until you choose to follow them.
+
+**Para rever.** What ata wasn't sure about becomes a question answered with one click, in one page
+(and the notification after a meeting says how many there are): two pages that look like the same
+person ("Nico" / "Nicolas"; *Sim, juntar* folds one into the other: meetings, notes, documents,
+teams, commitments and voice), voices without a name (with the invitees as suggestions; naming
+them also hands over what "Pessoa 2" committed to), commitments a later meeting talked about as done,
+late commitments (done, one more week, or drop), people only mentioned, and people or meetings that
+look like they belong to a team. Answers are remembered (`.ata/rever-ignorado.json`,
+`.ata/pessoas-distintas.json`, `.ata/pessoas-ignoradas.json`). `ata juntar` does the merging from
+the terminal. On Friday afternoons the menu bar app prepares the week's *State of me* by itself.
 `ata refresh <note>` summarizes a meeting again (say, after you named a "Pessoa 2" in the
 transcript) and replaces that meeting's entries instead of duplicating them; commitments you
 already ticked stay ticked.

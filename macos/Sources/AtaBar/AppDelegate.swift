@@ -13,12 +13,17 @@ private enum Notif {
     static let stopAction = "STOP"
     static let keepAction = "KEEP"
     static let briefingAction = "SHOW_BRIEFING"
+    static let doneReview = "DONE_REVIEW"
+    static let reviewAction = "REVIEW"
+    static let weekly = "WEEKLY"
 }
 
 private enum Defaults {
     static let summary = "summary"
     static let suggest = "suggest"
     static let calendar = "calendar"
+    static let weekly = "weekly"
+    static let weeklyDone = "weeklyDone"  // the Monday of the last week prepared
 }
 
 @MainActor
@@ -55,6 +60,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         get { UserDefaults.standard.object(forKey: Defaults.suggest) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: Defaults.suggest) }
     }
+    private var weeklyEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: Defaults.weekly) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: Defaults.weekly) }
+    }
+    private var weeklyTimer: Timer?
     private var calendarEnabled: Bool {
         get { UserDefaults.standard.object(forKey: Defaults.calendar) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: Defaults.calendar) }
@@ -81,6 +91,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                                    actions: [UNNotificationAction(identifier: Notif.stopAction, title: "Parar já"),
                                              UNNotificationAction(identifier: Notif.keepAction, title: "Continuar a gravar")],
                                    intentIdentifiers: []),
+            UNNotificationCategory(identifier: Notif.doneReview,
+                                   actions: [UNNotificationAction(identifier: Notif.reviewAction, title: "Rever")],
+                                   intentIdentifiers: []),
             UNNotificationCategory(identifier: Notif.briefing,
                                    actions: [UNNotificationAction(identifier: Notif.briefingAction, title: "Ver briefing"),
                                              UNNotificationAction(identifier: Notif.recordAction, title: "Gravar")],
@@ -96,6 +109,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         calendar.onUpcoming = { [weak self] meeting in self?.upcoming(meeting) }
         brainWindow.calendar = calendar
         if calendarEnabled { calendar.start() }
+
+        weeklyTimer = Timer.scheduledTimer(withTimeInterval: 30 * 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.prepareWeeklyUpdate() }
+        }
 
         let missing = Pipeline.missingDependencies()
         if !missing.isEmpty {
@@ -229,9 +246,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             "title": meeting.title,
             "attendees": meeting.others.map { $0.name },
             "emails": meeting.others.compactMap { $0.email },
+            // name and email together: the pipeline gives people pages their full name and email
+            "guests": meeting.others.map { ["name": $0.name, "email": $0.email ?? ""] },
         ]
         if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted]) {
             try? data.write(to: folder.appendingPathComponent("meta.json"))
+        }
+    }
+
+    // MARK: Weekly update
+
+    /// Friday afternoon: write this week's "State of me" so it's waiting, not asked for.
+    private func prepareWeeklyUpdate() {
+        guard weeklyEnabled else { return }
+        var cal = Calendar(identifier: .iso8601)
+        cal.timeZone = .current
+        let now = Date()
+        guard cal.component(.weekday, from: now) == 6, cal.component(.hour, from: now) >= 15,
+              let monday = cal.dateInterval(of: .weekOfYear, for: now)?.start else { return }
+        let day = DateFormatter()
+        day.dateFormat = "yyyy-MM-dd"
+        let start = day.string(from: monday), end = day.string(from: now)
+        guard UserDefaults.standard.string(forKey: Defaults.weeklyDone) != start else { return }
+        UserDefaults.standard.set(start, forKey: Defaults.weeklyDone)
+        let id = "\(start)_\(end)_state-of-me"
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let ok = Pipeline.runAta(["semana", "--de", start, "--ate", end, "--formato", "state-of-me"])
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard ok else { return }
+                    self?.notify(id: "weekly-\(start)", category: Notif.weekly, title: "A atualização da semana está pronta",
+                                 body: "Um “State of me” desta semana, a partir das reuniões e compromissos. Clique para rever.",
+                                 info: ["route": "#/atualizacao/" + id])
+                }
+            }
         }
     }
 
@@ -379,6 +427,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if result.discarded {
             notify(id: UUID().uuidString, category: Notif.done, title: "Gravação vazia descartada",
                    body: "Não foi detetada fala, por isso não foi criada nenhuma nota.", info: [:])
+        } else if result.ok, let path = result.notePath, result.review > 0 {
+            let things = result.review == 1 ? "1 coisa" : "\(result.review) coisas"
+            notify(id: UUID().uuidString, category: Notif.doneReview, title: "✓ \(result.title ?? "Reunião guardada")",
+                   body: "Nota guardada. Há \(things) para rever (vozes, pessoas, compromissos).",
+                   info: ["path": path, "route": "#/rever"])
         } else if result.ok, let path = result.notePath {
             notify(id: UUID().uuidString, category: Notif.done, title: "✓ \(result.title ?? "Reunião guardada")",
                    body: "Nota guardada no second brain. Clique para abrir.", info: ["path": path])
@@ -415,8 +468,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             case Notif.ended where action == Notif.stopAction || action == UNNotificationDefaultActionIdentifier:
                 if let rec = recorder, let cut = pendingCut { setEnd(cut, in: rec.folder) }
                 stopRecording()
-            case Notif.done:
+            case Notif.doneReview where action == Notif.reviewAction:
+                brainWindow.show(route: route)
+            case Notif.done, Notif.doneReview:
                 if let path { openNote(URL(fileURLWithPath: path)) }
+            case Notif.weekly:
+                brainWindow.show(route: route)
             case Notif.failed:
                 if let path { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
             default:
@@ -525,6 +582,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             guard let self else { return }
             self.calendarEnabled.toggle()
             self.calendarEnabled ? self.calendar.start() : self.calendar.stop()
+        })
+        menu.addItem(toggle("Preparar a atualização da semana à sexta", on: weeklyEnabled) { [weak self] in
+            self?.weeklyEnabled.toggle()
         })
         menu.addItem(toggle("Abrir ao iniciar sessão", on: SMAppService.mainApp.status == .enabled) { [weak self] in
             self?.toggleLoginItem()

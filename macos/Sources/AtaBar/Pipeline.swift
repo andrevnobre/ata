@@ -62,6 +62,8 @@ struct PipelineResult {
     let title: String?
     let notePath: String?
     let log: URL
+    /// Questions the meeting left in "Para rever" (voices without a name, people…).
+    var review = 0
     /// The script succeeded but kept nothing (an empty recording started by mistake).
     var discarded: Bool { ok && notePath == nil }
 }
@@ -139,6 +141,10 @@ enum Pipeline {
             title = String(lines[i].dropFirst(2))
             if i + 1 < lines.count { path = lines[i + 1].trimmingCharacters(in: .whitespaces) }
         }
-        return PipelineResult(ok: process.terminationStatus == 0 && title != nil, title: title, notePath: path, log: log)
+        // …and then, optionally, "  rever: N".
+        let review = lines.last(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("rever: ") })
+            .flatMap { Int($0.trimmingCharacters(in: .whitespaces).dropFirst(7)) } ?? 0
+        return PipelineResult(ok: process.terminationStatus == 0 && title != nil, title: title, notePath: path, log: log,
+                              review: review)
     }
 }
