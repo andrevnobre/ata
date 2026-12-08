@@ -639,21 +639,42 @@ def add_person(name):
     return path.stem
 
 
-# "Perguntar" can't edit files. When something is worth recording, Claude proposes it
+# "Perguntar" can't edit files. When something is worth recording, the LLM proposes it
 # in a block the page turns into an editable card with a "Registar" button, so every
 # write is the user's and lands in the format ata reads.
-ACTIONS_HINT = """
+ACTIONS_HINT = """You can't edit files. When something is worth recording, propose it at the end of your
+answer, one block per action, and the user records it with a button:
+```ata-commitment
+{{"who": "{owner}", "what": "one short, concrete sentence", "due": "YYYY-MM-DD or null", "details": "context, links, steps (optional)"}}
+```
+```ata-note
+{{"person": "Name", "text": "what's worth remembering about the person, in a few lines"}}
+```
+A commitment is one sentence (verb + what); context goes in "details". Write the values in the
+language of the conversation. Today is {today}. Never say you recorded anything: you only propose."""
 
-(Não podes editar ficheiros. Quando fizer sentido registar algo, propõe-no no fim da resposta,
-um bloco por ação, e o utilizador regista-o com um botão:
-```ata-compromisso
-{{"quem": "{owner}", "o_que": "uma frase curta e concreta", "ate": "AAAA-MM-DD ou null", "detalhes": "contexto, ligações, passos (opcional)"}}
-```
-```ata-nota
-{{"pessoa": "Nome", "texto": "o que vale a pena lembrar sobre a pessoa, em poucas linhas"}}
-```
-Compromissos são uma frase (verbo + o quê); o contexto vai em "detalhes".
-Hoje é {today}. Não digas que registaste nada: só propões.)"""
+ASK_RULES = """You answer questions about the user's second brain (meetings, people, teams,
+commitments, decisions), read-only. Answer in the language of the question, quoting the notes
+as they are and citing where each point comes from (note and date)."""
+
+
+def ask_system():
+    """What every "Perguntar" conversation starts with, whichever the LLM."""
+    parts = [ASK_RULES, ACTIONS_HINT.format(owner=ata.OWNER or "the user", today=dt.date.today().isoformat()),
+             "Teams are in teams/<team>.md: members, and where the team lives in Jira, Confluence and Slack. "
+             "A meeting belongs to a team if its title names it or if the members are most of its participants.",
+             "Documents about each person (old notes, reviews) are in people/attachments/<person>/; "
+             "for .docx/.pdf read the .txt next to them."]
+    if ata.ATLASSIAN:
+        parts.append("You can read the company's Jira and Confluence if it helps to answer; "
+                     "cite the links of the tickets and pages you use.")
+    if ata.SLACK:
+        parts.append("You can read the company's Slack (channels and direct messages) if it helps to answer; "
+                     "never send, schedule or react to messages.")
+    if ata.GOOGLE:
+        parts.append("You can read Google Drive and Google Docs files, e.g. the ones that come in links; "
+                     "read only, never edit, share or request access.")
+    return "\n\n".join(parts)
 
 
 def append_note(name, note):
@@ -677,15 +698,21 @@ def append_note(name, note):
 
 
 def ask(question, session=None):
-    """One turn of a conversation with Claude over the second brain. The first turn
-    starts a Claude Code session with a known id; follow-ups resume it, so Claude
-    remembers what was asked and answered (and what it read)."""
-    if not shutil.which("claude"):
-        raise RuntimeError("precisa do Claude Code (claude) instalado")
+    """One turn of a conversation over the second brain. Returns {"answer", "session"}."""
     question = question.strip()
     if not question:
         raise ValueError("falta a pergunta")
-    cmd = ata.claude_cmd("Read", "Grep", "Glob")
+    if not ata.llm.available():
+        raise RuntimeError(ata.llm.problem())
+    if ata.llm.has_agent():
+        return ask_agent(question, session)
+    raise RuntimeError(f"o Perguntar ainda só funciona com o Claude Code ({ata.llm.label()} não lê ficheiros)")
+
+
+def ask_agent(question, session=None):
+    """Claude Code reads the brain itself. The first turn starts a session with a known
+    id; follow-ups resume it, so it remembers what was asked and answered (and read)."""
+    cmd = ata.llm.claude_cmd("Read", "Grep", "Glob")
     if session:
         if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", session):
             raise ValueError("conversa inválida")
@@ -693,23 +720,10 @@ def ask(question, session=None):
     else:
         session = str(uuid.uuid4())
         cmd[2:2] = ["--session-id", session]
-        question += ACTIONS_HINT.format(owner=ata.OWNER or "o utilizador", today=dt.date.today().isoformat())
-        question += ("\n\n(Os times estão em teams/<time>.md: membros e onde o time vive no Jira, Confluence e Slack. "
-                     "Uma reunião é do time se o título o nomeia ou se os membros são a maioria dos participantes.)")
-        question += ("\n\n(Documentos sobre cada pessoa — notas antigas, avaliações — estão em "
-                     "people/attachments/<pessoa>/; dos .docx/.pdf lê o .txt ao lado.)")
-        if ata.ATLASSIAN:
-            question += ("\n\n(Podes ler o Jira e o Confluence da empresa se ajudar a responder; "
-                         "cita as ligações dos tickets e páginas que usares.)")
-        if ata.SLACK:
-            question += ("\n\n(Podes ler o Slack da empresa — canais e mensagens diretas — se ajudar a "
-                         "responder; nunca envies, agendes ou reajas a mensagens.)")
-        if ata.GOOGLE:
-            question += ("\n\n(Podes ler ficheiros do Google Drive e Google Docs, por exemplo os que vêm em "
-                         "ligações; só ler, nunca editar, partilhar ou pedir acesso.)")
+    cmd[2:2] = ["--append-system-prompt", ask_system()]  # per call: a resumed session doesn't keep it
     # Run inside the brain: Claude Code loads CLAUDE.md there, which imports AGENTS.md, the
-    # guide to the folder. (A provider without an agent will have to send ata.GUIDE itself.)
-    out = subprocess.run(cmd, env=ata.claude_env(), input=question, capture_output=True, text=True,
+    # guide to the folder.
+    out = subprocess.run(cmd, env=ata.llm.claude_env(), input=question, capture_output=True, text=True,
                          timeout=900, cwd=str(ata.BRAIN))
     if out.returncode != 0 or not out.stdout.strip():
         raise RuntimeError(out.stderr.strip()[:300] or "sem resposta")

@@ -54,6 +54,6 @@ mkdir -p "$BRAIN/meetings/audio" "$BRAIN/people"
 }
 [[ -f "$BRAIN/.gitignore" ]] || printf ".ata/\nmeetings/audio/\n.DS_Store\n" > "$BRAIN/.gitignore"
 
-command -v claude >/dev/null || echo "note: Claude Code (claude) not found; notes will have the transcript but no summary. https://claude.com/claude-code"
+command -v claude >/dev/null || echo "note: Claude Code (claude) not found: summaries need it, or another LLM (ATA_LLM_PROVIDER: anthropic, openai, ollama; see README). https://claude.com/claude-code"
 
 step "Done"

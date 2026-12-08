@@ -104,11 +104,17 @@ let state = { owner: "" };
 // the "Perguntar" conversation survives moving around the window (not a reload)
 let chat = { session: null, turns: [], draft: "", saved: {} };
 
-// Claude proposes things to record as ```ata-compromisso {json}``` / ```ata-nota {json}``` blocks
+// The LLM proposes things to record as ```ata-commitment {json}``` / ```ata-note {json}``` blocks
+// (```ata-compromisso``` / ```ata-nota``` with Portuguese keys before).
 function splitActions(answer) {
   const actions = [];
-  const text = answer.replace(/```ata-(compromisso|nota)\s*\n([\s\S]*?)```/g, (_, kind, body) => {
-    try { actions.push({ kind, ...JSON.parse(body) }); } catch { /* malformed: drop it */ }
+  const text = answer.replace(/```ata-(commitment|note|compromisso|nota)\s*\n([\s\S]*?)```/g, (_, kind, body) => {
+    try {
+      const a = JSON.parse(body);
+      actions.push(kind === "commitment" || kind === "compromisso"
+        ? { kind: "compromisso", quem: a.who ?? a.quem, o_que: a.what ?? a.o_que, ate: a.due ?? a.ate, detalhes: a.details ?? a.detalhes }
+        : { kind: "nota", pessoa: a.person ?? a.pessoa, texto: a.text ?? a.texto });
+    } catch { /* malformed: drop it */ }
     return "";
   }).trim();
   return { text, actions };

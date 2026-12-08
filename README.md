@@ -1,7 +1,7 @@
 # ata
 
 Record your meetings on macOS, transcribe them **locally**, and file them as Markdown notes in a
-second brain you can query with Claude. Built for engineering managers: besides the notes, it keeps
+second brain you can query with an AI agent. Built for engineering managers: besides the notes, it keeps
 a page per person, the commitments everyone made, the decisions, and prepares your 1:1s.
 
 *Ata* is Portuguese for "meeting minutes".
@@ -11,15 +11,16 @@ a page per person, the commitments everyone made, the decisions, and prepares yo
 - **Who said what.** The mic and system audio are recorded as separate tracks, so your own voice is
   always "Me". The other participants are told apart locally with
   [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) speaker diarization ("Speaker 1", "Speaker 2"…),
-  and Claude replaces those labels with real names when the conversation makes them clear
+  and the LLM replaces those labels with real names when the conversation makes them clear
   ("Pedro, can you…?").
 - **Private by default.** Transcription runs on-device with
   [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (large-v3-turbo + Silero VAD).
-  Only the optional summary step sends the transcript to Claude, and you can turn it off.
+  Only the optional summary step sends the transcript to an LLM (Claude Code by default), and you
+  can turn it off, or use a local model through [Ollama](https://ollama.com) so nothing leaves the Mac.
 - **Knows people by their voice.** Name a voice once and ata recognizes it in later meetings.
   Voice prints never leave the Mac.
 - **A window for managing it.** Team overview, person pages with a timeline, commitments to tick
-  off, decisions, meetings with the audio synced to the transcript, and "ask Claude".
+  off, decisions, meetings with the audio synced to the transcript, and questions about all of it.
 - **1:1 briefings.** With calendar access, a few minutes before a 1:1 you get a briefing: open
   commitments both ways, topics to pick up, suggested questions.
 - **Plain files.** One Markdown note per meeting, with summary, decisions, action items and the full
@@ -99,7 +100,7 @@ members are most of the people in it (a 1:1 with a member counts), so nothing ne
 also link or unlink a meeting by hand (on the meeting page, or "Ligar uma reunião" on the team's), which
 is kept as `teams: [...]` in the note and survives re-summarizing. The team
 page gathers its meetings, open commitments and decisions; *Ponto de situação* (or
-`ata briefing --time "Checkout"`) has Claude write where the team stands, reading the team's Jira
+`ata briefing --time "Checkout"`) has the LLM write where the team stands, reading the team's Jira
 projects, Confluence spaces and Slack channels when those are enabled.
 
 **Updates to share:** *Atualização* (or `ata semana`) writes what you did in a period, from its
@@ -136,7 +137,9 @@ out the room noise that came after.
 - macOS 14.2+ on Apple Silicon
 - Xcode Command Line Tools (`xcode-select --install`)
 - [Homebrew](https://brew.sh)
-- [Claude Code](https://claude.com/claude-code), optional and only needed for summaries
+- An LLM, optional and only needed for summaries, briefings and questions:
+  [Claude Code](https://claude.com/claude-code) (the default), an API key for Anthropic or
+  OpenAI (or any compatible API), or [Ollama](https://ollama.com) with a local model
 
 ## Install
 
@@ -190,8 +193,8 @@ same Markdown files; every change you make there is written straight back to the
   notes, role, email (matches calendar invites) and other spellings of the name. **Preparar 1:1**
   writes a briefing.
 - *Reunião*: summary, transcript with an audio player (click a timestamp to listen), and the voices:
-  name "Speaker 2" or confirm a name Claude guessed, and ata learns that voice.
-- *Compromissos*, *Decisões*, search (⌘K) and *Perguntar* (Claude answers from the second brain, read-only).
+  name "Speaker 2" or confirm a name the LLM guessed, and ata learns that voice.
+- *Compromissos*, *Decisões*, search (⌘K) and *Perguntar* (the LLM answers from the second brain, read-only).
 
 **URL scheme** (for Raycast, Shortcuts, Stream Deck…):
 
@@ -246,6 +249,30 @@ or as environment variables for the CLI.
 | `ATA_ATLASSIAN` | `0` | `1` lets briefings and questions read Jira/Confluence |
 | `ATA_SLACK` | `0` | `1` lets briefings and questions read Slack (claude.ai Slack connector) |
 | `ATA_GOOGLE` | `0` | `1` lets questions read Google Drive / Google Docs files (claude.ai connectors) |
+| `ATA_LLM_PROVIDER` | `claude-code` | `anthropic`, `openai` (or any compatible API) or `ollama` |
+| `ATA_LLM_MODEL` | (per provider) | `sonnet` with Claude Code, `claude-sonnet-5-5` with Anthropic; required for `openai` and `ollama` |
+| `ATA_LLM_BASE_URL` | (per provider) | The API's address: OpenRouter, Azure, LM Studio, vLLM, a remote Ollama… |
+| `ATA_LLM_API_KEY` | (none) | The API key; better in the Keychain: `security add-generic-password -s ata -a <provider> -w` |
+| `ATA_LLM_CONTEXT` | `32768` | Ollama's context window in tokens (its own default would cut long meetings) |
+
+## Choosing the LLM
+
+Claude Code is the default because it's the only one that can also read Jira, Confluence, Slack
+and Google Drive (below), through the connectors of your Claude account. Any other provider
+does summaries, briefings, updates and *Perguntar* from the notes alone:
+
+```bash
+# a local model: nothing leaves the Mac (ollama pull qwen3:32b first)
+printf 'ATA_LLM_PROVIDER=ollama\nATA_LLM_MODEL=qwen3:32b\n' >> ~/.config/ata/env
+# OpenAI, with the key in the Keychain
+security add-generic-password -s ata -a openai -w      # paste the key
+printf 'ATA_LLM_PROVIDER=openai\nATA_LLM_MODEL=gpt-5\n' >> ~/.config/ata/env
+```
+
+The prompts are in English and ask for answers in the language of the notes: each meeting is
+summarized in the language it was held in (kept as `language:` in the note), briefings and
+updates follow the language most of their notes are in. A small local model will do worse on
+long meetings than a large hosted one; pick one with a context of at least 32k tokens.
 
 ## Jira, Confluence, Slack, Google Drive and a company Claude account
 
