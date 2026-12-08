@@ -47,14 +47,21 @@ const clock = (t) => {
   const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0");
 };
-const isOwner = (who, owner) => who === "Eu" || (owner && who.toLowerCase() === owner.toLowerCase());
+const isOwner = (who, owner) => who === "Me" || (owner && who.toLowerCase() === owner.toLowerCase());
+
+// The files name things in English ("Me", "Speaker 2", "## Summary", type "team"); the
+// window shows them in Portuguese for now.
+const speakerLabel = (w) => w === "Me" ? "Eu" : w === "Others" ? "Outros" : String(w).replace(/^Speaker (\d+)$/, "Pessoa $1");
+const SECTION_LABELS = { "Summary": "Resumo", "Decisions": "Decisões", "Action items": "Ações", "Topics": "Tópicos" };
+const TYPE_LABELS = { "1:1": "1:1", team: "equipa", client: "cliente", interview: "entrevista", other: "outra" };
+const typeLabel = (t) => TYPE_LABELS[t] || t;
 
 // A deliberately small Markdown renderer for what ata writes: headings, lists,
 // bold/italic, inline code, links and [[wikilinks]] into the app's own routes.
 function inline(s) {
   return esc(s)
-    .replace(/\[\[(reunioes|pessoas)\/([^|\]]+)\|([^\]]*)\]\]/g, (_, kind, target, label) =>
-      `<a href="#/${kind === "reunioes" ? "reuniao" : "pessoa"}/${encodeURIComponent(target)}">${label}</a>`)
+    .replace(/\[\[(meetings|people)\/([^|\]]+)\|([^\]]*)\]\]/g, (_, kind, target, label) =>
+      `<a href="#/${kind === "meetings" ? "reuniao" : "pessoa"}/${encodeURIComponent(target)}">${label}</a>`)
     .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
     .replace(/(^|[^*])\*([^*]+)\*/g, "$1<i>$2</i>")
     .replace(/`([^`]+)`/g, "<code>$1</code>")
@@ -281,14 +288,14 @@ const views = {
         <div class="row"><b>${meetingLink(v.stem, v.titulo)}</b><span class="muted small">${when(v.data)}</span>
           ${v.compromissos ? `<span class="chip accent">${v.compromissos} compromisso${v.compromissos > 1 ? "s" : ""} sem dono</span>` : ""}</div>
         ${v.falantes.map((f) => `<div class="voice-row" data-label="${esc(f.label)}">
-          <div class="row"><b class="voice-label">${esc(f.label)}</b>${sourceChip(f.source)}
+          <div class="row"><b class="voice-label">${esc(speakerLabel(f.label))}</b>${sourceChip(f.source)}
             <a class="muted small" href="#/reuniao/${encodeURIComponent(v.stem)}?t=${f.t}" title="Ouvir">▶ ouvir</a></div>
           <div class="muted small quote">“${esc(f.amostra)}”</div>
-          <div class="row"><input type="text" list="rever-people" placeholder="Quem é?" value="${f.source === "claude" || f.source === "calendario" ? esc(f.label) : ""}">
+          <div class="row"><input type="text" list="rever-people" placeholder="Quem é?" value="${f.source === "guessed" || f.source === "calendar" ? esc(f.label) : ""}">
             ${v.sugestoes.map((n) => `<button class="chip pick" data-pick="${esc(n)}">${esc(n)}</button>`).join("")}</div>
         </div>`).join("")}
         <div class="row actions"><span class="spacer"></span>
-          <button class="btn link" data-act="ignorar" data-key="vozes:${esc(v.stem)}">Não interessa</button>
+          <button class="btn link" data-act="ignorar" data-key="voices:${esc(v.stem)}">Não interessa</button>
           <button class="btn primary" data-act="vozes">Guardar nomes</button></div>
       </div>`).join("")));
     if (r.duplicados.length) parts.push(sec(`Serão a mesma pessoa? <span class="muted small">${r.duplicados.length}</span>`,
@@ -297,14 +304,14 @@ const views = {
     if (r.feitos.length) parts.push(sec(`Parecem feitos <span class="muted small">${r.feitos.length}</span>`,
       "Numa reunião seguinte falou-se disto como já feito.",
       r.feitos.map((c) => `<div class="card review-card row" data-id="${esc(c.id)}">
-        <div class="body"><b>${esc(c.pessoa || c.who)}</b>: ${esc(c.what)}
+        <div class="body"><b>${esc(speakerLabel(c.pessoa || c.who))}</b>: ${esc(c.what)}
           <div class="muted small quote">“${esc(c.evidencia)}” · ${meetingLink(c.fonte, "na reunião")}</div></div>
-        <button class="btn link" data-act="ignorar" data-key="feito:${esc(c.id)}">Ainda não</button>
+        <button class="btn link" data-act="ignorar" data-key="done:${esc(c.id)}">Ainda não</button>
         <button class="btn primary" data-act="feito">Marcar feito</button></div>`).join("")));
     if (r.atrasados.length) parts.push(sec(`Atrasados <span class="muted small">${r.atrasados.length}</span>`,
       "Feito, mais uma semana, ou já não vale a pena.",
       r.atrasados.map((c) => `<div class="card review-card row" data-id="${esc(c.id)}">
-        <div class="body"><b>${esc(c.pessoa || c.who)}</b>: ${esc(c.what)}
+        <div class="body"><b>${esc(speakerLabel(c.pessoa || c.who))}</b>: ${esc(c.what)}
           <div class="muted small"><span class="chip danger">até ${fmtDate(c.due)}</span> ${meetingLink(c.stem, fmtDate(c.date))}</div></div>
         <button class="btn link danger" data-act="descartar">Descartar</button>
         <button class="btn" data-act="adiar">+1 semana</button>
@@ -318,12 +325,12 @@ const views = {
         <button class="btn link" data-act="ignorar-nome">Ignorar</button>
         <button class="btn primary" data-act="acompanhar">Acompanhar</button></div>`).join("")));
     if (r.so_mencionadas.length) parts.push(sec(`Páginas de quem nunca esteve numa reunião <span class="muted small">${r.so_mencionadas.length}</span>`,
-      "O Ata criou-as porque se falou destas pessoas, mas nenhuma reunião as lista como presentes. Mantém quem acompanhas; arquivar tira a página da equipa (vai para .ata/lixo/pessoas/) e o nome deixa de criar páginas.",
+      "O Ata criou-as porque se falou destas pessoas, mas nenhuma reunião as lista como presentes. Mantém quem acompanhas; arquivar tira a página da equipa (vai para .ata/trash/people/) e o nome deixa de criar páginas.",
       r.so_mencionadas.map((p) => `<div class="card review-card row" data-slug="${esc(p.slug)}">
         <div class="body"><a href="#/pessoa/${encodeURIComponent(p.slug)}"><b>${esc(p.nome)}</b></a>
           <span class="muted small">em ${p.reunioes} ${p.reunioes === 1 ? "reunião" : "reuniões"}, nunca como participante</span>
           ${p.notas.length ? `<div class="muted small">${esc(p.notas.join(" · "))}</div>` : ""}</div>
-        <button class="btn link" data-act="ignorar" data-key="manter:${esc(p.slug)}">Manter</button>
+        <button class="btn link" data-act="ignorar" data-key="keep:${esc(p.slug)}">Manter</button>
         <button class="btn" data-act="arquivar">Arquivar</button></div>`).join("")));
     if (r.times.length) parts.push(sec(`Times <span class="muted small">${r.times.length}</span>`, "",
       r.times.map((t) => t.tipo === "membro" ? `<div class="card review-card row" data-key="${esc(t.chave)}">
@@ -563,7 +570,7 @@ const views = {
             <div class="timeline-entry">
               <div class="row"><b>${fmtDate(e.date)}</b>
                 ${e.stem ? `<a href="#/reuniao/${encodeURIComponent(e.stem)}">${esc(e.titulo)}</a>` : esc(e.titulo)}
-                ${e.tipo ? `<span class="chip">${esc(e.tipo)}</span>` : ""}</div>
+                ${e.tipo ? `<span class="chip">${esc(typeLabel(e.tipo))}</span>` : ""}</div>
               <ul>${e.notas.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>
             </div>`).join("") : `<div class="empty">Ainda sem reuniões.</div>`}
         </section>
@@ -700,18 +707,18 @@ const views = {
   async reuniao(stem, params) {
     const m = await api("meeting/" + stem);
     const sec = m.secoes;
-    const order = ["Resumo", "Decisões", "Ações", "Tópicos"];
-    const speakers = m.falantes.filter((f) => f.label !== "Eu");
-    const pending = speakers.filter((f) => f.source !== "confirmado" && f.source !== "voz");
+    const order = Object.keys(SECTION_LABELS);
+    const speakers = m.falantes.filter((f) => f.label !== "Me");
+    const pending = speakers.filter((f) => f.source !== "confirmed" && f.source !== "voice");
     const who = (w) => m.pessoas[w]
       ? `<a href="#/pessoa/${encodeURIComponent(m.pessoas[w])}" class="who">${esc(w)}</a>`
-      : `<span class="who ${isOwner(w, state.owner) ? "eu" : ""}">${esc(w)}</span>`;
+      : `<span class="who ${isOwner(w, state.owner) ? "eu" : ""}">${esc(speakerLabel(w))}</span>`;
     app.innerHTML = `<div class="page">
       <div class="header"><div class="titles">
         <div class="muted small"><a href="#/reunioes">Reuniões</a> /</div>
         <h1>${esc(m.titulo)}</h1>
         <div class="muted">${fmtDate(m.data)} ${esc(m.data.slice(11))} · ${m.duracao_min} min
-          ${m.tipo ? ` · <span class="chip">${esc(m.tipo)}</span>` : ""}
+          ${m.tipo ? ` · <span class="chip">${esc(typeLabel(m.tipo))}</span>` : ""}
           ${m.tags.map((t) => ` <span class="chip">#${esc(t)}</span>`).join("")}</div>
       </div>
       <div class="row"><button class="btn link danger" id="delete-meeting" title="Apagar a reunião e o que deixou no second brain">Apagar</button>
@@ -726,7 +733,7 @@ const views = {
       ${m.audio ? `<div class="player"><audio id="audio" controls preload="metadata" src="/audio/${encodeURIComponent(m.audio.split("/").pop())}"></audio></div>` : ""}
       <div class="grid2">
         <section>
-          ${order.filter((k) => sec[k]).map((k) => `<h2>${k}</h2>${md(sec[k])}`).join("")}
+          ${order.filter((k) => sec[k]).map((k) => `<h2>${SECTION_LABELS[k]}</h2>${md(sec[k])}`).join("")}
           <h2>Transcrição</h2>
           <div class="transcript">${m.transcricao.map((l, i) => `
             <div class="line" data-t="${l.t}" id="l${i}">
@@ -740,12 +747,12 @@ const views = {
               ${pending.length ? "Confirmar ou corrigir volta a resumir a reunião (~30 s)." : ""}</p>
             ${speakers.map((f) => `
               <div class="speaker" data-label="${esc(f.label)}">
-                <b style="min-width:80px">${esc(f.label)}</b>
+                <b style="min-width:80px">${esc(speakerLabel(f.label))}</b>
                 ${sourceChip(f.source)}
                 <span class="spacer"></span>
-                ${f.source === "confirmado" ? "" : `
-                  ${f.source === "claude" || f.source === "calendario" ? `<button class="btn" data-confirm>Confirmar</button>` : ""}
-                  <input type="text" placeholder="${f.label.startsWith("Pessoa") ? "Quem é?" : "Corrigir nome"}" list="people-list">
+                ${f.source === "confirmed" ? "" : `
+                  ${f.source === "guessed" || f.source === "calendar" ? `<button class="btn" data-confirm>Confirmar</button>` : ""}
+                  <input type="text" placeholder="${/^Speaker \d+$/.test(f.label) ? "Quem é?" : "Corrigir nome"}" list="people-list">
                   <button class="btn" data-name>OK</button>`}
               </div>`).join("")}
             <datalist id="people-list"></datalist>`
@@ -777,7 +784,7 @@ const views = {
       } catch { toast("Não consegui copiar", true); }
     };
     $("#delete-meeting").onclick = async (ev) => {
-      if (!confirm(`Apagar “${m.titulo}”?\n\nSai a nota, o áudio, as entradas nas páginas das pessoas, as decisões e os compromissos por fazer que vieram dela (os que marcaste ou editaste ficam). Os ficheiros vão para .ata/lixo/.`)) return;
+      if (!confirm(`Apagar “${m.titulo}”?\n\nSai a nota, o áudio, as entradas nas páginas das pessoas, as decisões e os compromissos por fazer que vieram dela (os que marcaste ou editaste ficam). Os ficheiros vão para .ata/trash/.`)) return;
       const done = busy(ev.currentTarget, "A apagar…");
       try { await api(`meeting/${stem}/apagar`, {}); toast("Reunião apagada"); location.hash = "#/reunioes"; }
       catch (e) { done(); toast(e.message, true); }
@@ -846,7 +853,7 @@ const views = {
     let tipo = "", team = "";
     app.innerHTML = `<div class="page"><h1>Reuniões</h1>
       <div class="row">
-        <div class="tabs" id="tabs"><button class="on" data-t="">Todas</button>${tipos.map((t) => `<button data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+        <div class="tabs" id="tabs"><button class="on" data-t="">Todas</button>${tipos.map((t) => `<button data-t="${esc(t)}">${esc(typeLabel(t))}</button>`).join("")}</div>
         <span class="spacer"></span>
         ${teams.length ? `<select id="team-filter"><option value="">Todos os times</option>${teams.map((t) =>
           `<option value="${esc(t.slug)}">${esc(t.nome)}</option>`).join("")}<option value="-">Sem time</option></select>` : ""}
@@ -1161,7 +1168,7 @@ function meetingList(ms) {
   return `<div class="list">${ms.map((m) => `
     <div class="item"><div class="body">
       <a class="title" href="#/reuniao/${encodeURIComponent(m.stem)}">${esc(m.titulo)}</a>
-      ${m.tipo ? `<span class="chip">${esc(m.tipo)}</span>` : ""}
+      ${m.tipo ? `<span class="chip">${esc(typeLabel(m.tipo))}</span>` : ""}
       ${(m.times || []).map((t) => `<a class="chip accent" href="#/time/${encodeURIComponent(t.slug)}">${esc(t.nome)}</a>`).join(" ")}
       <div class="meta">${fmtDate(m.data)} · ${m.duracao_min} min${m.participantes.length ? " · " + esc(m.participantes.join(", ")) : ""}</div>
     </div></div>`).join("")}</div>`;
@@ -1176,7 +1183,7 @@ function commitmentList(cs, { showWho = true } = {}) {
     <div class="item c-item ${c.done ? "done" : ""}" data-item="${c.id}">
       <input type="checkbox" data-cid="${c.id}" ${c.done ? "checked" : ""} aria-label="Feito">
       <div class="body">
-        <button class="c-open what" data-edit="${c.id}" title="Editar, detalhes, calendário">${showWho ? `<b>${esc(c.who)}</b>: ` : ""}${esc(c.what)}</button>
+        <button class="c-open what" data-edit="${c.id}" title="Editar, detalhes, calendário">${showWho ? `<b>${esc(speakerLabel(c.who))}</b>: ` : ""}${esc(c.what)}</button>
         ${c.details ? `<div class="c-details">${esc(c.details.length > 160 ? c.details.slice(0, 160) + "…" : c.details)}</div>` : ""}
         <div class="meta">
           ${c.due ? `<span class="chip ${c.overdue ? "danger" : ""}">${c.overdue ? "atrasado · " : "até "}${fmtDate(c.due)}</span>` : ""}
@@ -1191,10 +1198,10 @@ function commitmentList(cs, { showWho = true } = {}) {
 // A meeting as Markdown, to paste somewhere else. what: "resumo" | "transcricao" | "tudo"
 function meetingMarkdown(m, what) {
   const head = [`# ${m.titulo}`, "",
-    [`${fmtDate(m.data)} ${m.data.slice(11)}`.trim(), m.duracao_min ? `${m.duracao_min} min` : "", m.tipo].filter(Boolean).join(" · "),
+    [`${fmtDate(m.data)} ${m.data.slice(11)}`.trim(), m.duracao_min ? `${m.duracao_min} min` : "", typeLabel(m.tipo)].filter(Boolean).join(" · "),
     m.participantes.length ? `Participantes: ${m.participantes.join(", ")}` : ""].filter((x, i) => i < 2 || x);
-  const summary = ["Resumo", "Decisões", "Ações", "Tópicos"].filter((k) => m.secoes[k]).map((k) => `## ${k}\n\n${m.secoes[k]}`);
-  const lines = m.transcricao.map((l) => `**[${clock(l.t)}] ${l.who}:** ${l.text}`).join("\n\n");
+  const summary = Object.keys(SECTION_LABELS).filter((k) => m.secoes[k]).map((k) => `## ${SECTION_LABELS[k]}\n\n${m.secoes[k]}`);
+  const lines = m.transcricao.map((l) => `**[${clock(l.t)}] ${speakerLabel(l.who)}:** ${l.text}`).join("\n\n");
   const transcript = lines ? [`## Transcrição\n\n${lines}`] : [];
   const body = what === "resumo" ? summary : what === "transcricao" ? transcript : [...summary, ...transcript];
   return [head.join("\n"), ...body].join("\n\n") + "\n";
@@ -1325,12 +1332,12 @@ function bindCommitments(rerender, all) {
 
 function sourceChip(source) {
   return {
-    voz: `<span class="chip ok" title="Reconhecida pela voz">✓ voz conhecida</span>`,
-    confirmado: `<span class="chip ok">✓ confirmado</span>`,
-    claude: `<span class="chip warn" title="Deduzido pelo Claude a partir da conversa">deduzido</span>`,
-    calendario: `<span class="chip warn" title="1:1 no calendário: a outra voz deve ser do convidado">pelo calendário</span>`,
-    desconhecido: `<span class="chip">por identificar</span>`,
-    "sem-voz": `<span class="chip" title="Reunião anterior às impressões de voz: o nome fica só nesta reunião">por identificar · sem voz</span>`,
+    voice: `<span class="chip ok" title="Reconhecida pela voz">✓ voz conhecida</span>`,
+    confirmed: `<span class="chip ok">✓ confirmado</span>`,
+    guessed: `<span class="chip warn" title="Deduzido pelo Claude a partir da conversa">deduzido</span>`,
+    calendar: `<span class="chip warn" title="1:1 no calendário: a outra voz deve ser do convidado">pelo calendário</span>`,
+    unknown: `<span class="chip">por identificar</span>`,
+    "no-voice": `<span class="chip" title="Reunião anterior às impressões de voz: o nome fica só nesta reunião">por identificar · sem voz</span>`,
   }[source] || "";
 }
 

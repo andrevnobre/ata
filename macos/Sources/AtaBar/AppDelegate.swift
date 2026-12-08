@@ -114,6 +114,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             MainActor.assumeIsolated { self?.prepareWeeklyUpdate() }
         }
 
+        migrateBrainIfNeeded()
+
         let missing = Pipeline.missingDependencies()
         if !missing.isEmpty {
             NSLog("ata: missing dependencies: %@", missing.joined(separator: ", "))
@@ -399,13 +401,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
     }
 
-    /// Records where the meeting ended (meta.json "fim_segundos"), for processing.
+    /// Records where the meeting ended (meta.json "end_seconds"), for processing.
     private func setEnd(_ seconds: TimeInterval, in folder: URL) {
         let url = folder.appendingPathComponent("meta.json")
         var meta = (try? Data(contentsOf: url)).flatMap {
             try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
         } ?? [:]
-        meta["fim_segundos"] = Int(max(seconds, 60))
+        meta["end_seconds"] = Int(max(seconds, 60))
         if let data = try? JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted]) {
             try? data.write(to: url)
         }
@@ -570,6 +572,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             NSWorkspace.shared.open(Paths.brain)
         })
         menu.addItem(item("Perguntar ao Claude…") { [weak self] in self?.openClaude() })
+        menu.addItem(item("Exportar o second brain…") { [weak self] in self?.exportBrain() })
 
         menu.addItem(.separator())
         menu.addItem(toggle("Resumir com o Claude", on: summaryEnabled) { [weak self] in
@@ -621,8 +624,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         if let handle = try? FileHandle(forReadingFrom: note),
            let head = String(data: handle.readData(ofLength: 2048), encoding: .utf8),
-           let line = head.split(separator: "\n").first(where: { $0.hasPrefix("titulo:") }) {
-            let title = line.dropFirst("titulo:".count).trimmingCharacters(in: CharacterSet(charactersIn: " \""))
+           let line = head.split(separator: "\n").first(where: { $0.hasPrefix("title:") }) {
+            let title = line.dropFirst("title:".count).trimmingCharacters(in: CharacterSet(charactersIn: " \""))
             label += " · " + title
         }
         return label
@@ -635,6 +638,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             brainWindow.show(route: "#/reuniao/" + (stem.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? stem))
         } else {
             NSWorkspace.shared.open(note)
+        }
+    }
+
+    /// A second brain from an older version (Portuguese folder names) is converted once,
+    /// after a full export; `ata migrate` does nothing when it's already current.
+    private func migrateBrainIfNeeded() {
+        let fm = FileManager.default
+        let info = Paths.brain.appendingPathComponent(".ata/brain.json")
+        guard !fm.fileExists(atPath: info.path),
+              ["reunioes", "pessoas", "compromissos.md"].contains(where: {
+                  fm.fileExists(atPath: Paths.brain.appendingPathComponent($0).path) }) else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let (ok, output) = Pipeline.runAtaOutput(["migrate"])
+            DispatchQueue.main.async {
+                if ok {
+                    self?.notify(id: "migrate", category: Notif.done, title: "Second brain convertido",
+                                 body: "Pastas e campos passam a ter nomes em inglês; o conteúdo não mudou. "
+                                     + "Há uma cópia completa de antes em ~/.local/share/ata/backups.")
+                } else {
+                    self?.showAlert("Não foi possível converter o second brain",
+                                    String(output.suffix(400)) + "\n\nCorra no Terminal: ata migrate")
+                }
+            }
+        }
+    }
+
+    /// Everything in the second brain as one .zip in Downloads, shown in Finder.
+    private func exportBrain() {
+        notify(id: "export", category: Notif.done, title: "A exportar o second brain…",
+               body: "Notas, pessoas, compromissos, áudio e vozes num .zip em Transferências.")
+        let downloads = Paths.home.appendingPathComponent("Downloads").path
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let (ok, output) = Pipeline.runAtaOutput(["export", "--out", downloads])
+            let path = output.split(separator: "\n").last(where: { $0.hasPrefix("✓ ") }).map { String($0.dropFirst(2)) }
+            DispatchQueue.main.async {
+                if ok, let path {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                } else {
+                    self?.showAlert("A exportação falhou", String(output.suffix(400)))
+                }
+            }
         }
     }
 

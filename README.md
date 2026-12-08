@@ -9,8 +9,8 @@ a page per person, the commitments everyone made, the decisions, and prepares yo
 - **No bot joins your call.** Ata captures your microphone and the Mac's system audio (Zoom, Meet,
   Teams, anything) using Core Audio process taps. No virtual audio driver needed.
 - **Who said what.** The mic and system audio are recorded as separate tracks, so your own voice is
-  always "Eu". The other participants are told apart locally with
-  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) speaker diarization ("Pessoa 1", "Pessoa 2"…),
+  always "Me". The other participants are told apart locally with
+  [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) speaker diarization ("Speaker 1", "Speaker 2"…),
   and Claude replaces those labels with real names when the conversation makes them clear
   ("Pedro, can you…?").
 - **Private by default.** Transcription runs on-device with
@@ -26,13 +26,15 @@ a page per person, the commitments everyone made, the decisions, and prepares yo
   transcript, plus a compressed audio file. Open the folder with [Claude Code](https://claude.com/claude-code)
   and ask "what did we decide with X last week?".
 
-> The UI and generated notes are currently in Portuguese, and transcription defaults to Portuguese
-> (`ATA_LANG`). PRs for localization are welcome.
+> The second brain's structure (folders, frontmatter keys, section headings) is in English, and
+> each meeting's content (summary, decisions, commitments, notes) is written in the language the
+> meeting was held in. The window and the menu are currently in Portuguese; transcription defaults
+> to Portuguese (`ATA_LANG`, `auto` to detect). PRs for localization are welcome.
 
 ## How it works
 
 ```
-Ata.app (menu bar)  ──►  mic.wav + system.wav  ──►  whisper.cpp (local)  ──►  claude -p (summary)  ──►  ~/second-brain/reunioes/*.md
+Ata.app (menu bar)  ──►  mic.wav + system.wav  ──►  whisper.cpp (local)  ──►  claude -p (summary)  ──►  ~/second-brain/meetings/*.md
  or `ata` CLI             Core Audio process tap      echo removal, merge       optional
 ```
 
@@ -55,19 +57,19 @@ Plain Markdown, so it works with Obsidian, VS Code, git, or just Claude Code:
 ```
 ~/second-brain/
 ├── CLAUDE.md            how Claude should read and answer from this folder
-├── reunioes/            one note per meeting (+ audio/ with the .m4a files)
-├── pessoas/<nome>.md    one page per person: your own notes + a timeline of every meeting with them
-├── pessoas/anexos/<nome>/   documents about a person (old 1:1 notes, reviews…) + their extracted text
-├── times/<nome>.md      a team: members, Jira projects, Confluence spaces, Slack channels, notes
-├── compromissos.md      who committed to what and by when; tick [x] when done
-└── decisoes.md          decisions, newest first
+├── meetings/            one note per meeting (+ audio/ with the .m4a files)
+├── people/<name>.md     one page per person: your own notes + a timeline of every meeting with them
+├── people/attachments/<name>/   documents about a person (old 1:1 notes, reviews…) + their extracted text
+├── teams/<name>.md      a team: members, Jira projects, Confluence spaces, Slack channels, notes
+├── commitments.md       who committed to what and by when; tick [x] when done
+└── decisions.md         decisions, newest first
 ```
 
-Every automatic entry links back to its meeting, and ata never rewrites the "Notas" section of a
+Every automatic entry links back to its meeting, and ata never rewrites the "Notes" section of a
 person's page (it only appends a dated line when you confirm one proposed in *Perguntar*). Add other spellings of a name to `aliases` so future meetings land on the same page.
 
 **Who is who.** The calendar invite is the source of truth: invitees (name and email) are kept in
-the meeting note (`convidados`), so when the conversation only says "Inês", the page is
+the meeting note (`invitees`), so when the conversation only says "Inês", the page is
 "Inês Souza", gets her email, and keeps "Inês" as an alias. In a 1:1 the one unknown voice is taken
 to be the invitee (until you confirm). People who were only talked about don't get a page: they wait
 in *Para rever* until you choose to follow them.
@@ -76,12 +78,12 @@ in *Para rever* until you choose to follow them.
 (and the notification after a meeting says how many there are): two pages that look like the same
 person ("Nico" / "Nicolas"; *Sim, juntar* folds one into the other: meetings, notes, documents,
 teams, commitments and voice), voices without a name (with the invitees as suggestions; naming
-them also hands over what "Pessoa 2" committed to), commitments a later meeting talked about as done,
+them also hands over what "Speaker 2" committed to), commitments a later meeting talked about as done,
 late commitments (done, one more week, or drop), people only mentioned, and people or meetings that
-look like they belong to a team. Answers are remembered (`.ata/rever-ignorado.json`,
-`.ata/pessoas-distintas.json`, `.ata/pessoas-ignoradas.json`). `ata juntar` does the merging from
+look like they belong to a team. Answers are remembered (`.ata/review-dismissed.json`,
+`.ata/distinct-people.json`, `.ata/ignored-people.json`). `ata juntar` does the merging from
 the terminal. On Friday afternoons the menu bar app prepares the week's *State of me* by itself.
-`ata refresh <note>` summarizes a meeting again (say, after you named a "Pessoa 2" in the
+`ata refresh <note>` summarizes a meeting again (say, after you named a "Speaker 2" in the
 transcript) and replaces that meeting's entries instead of duplicating them; commitments you
 already ticked stay ticked.
 
@@ -104,8 +106,8 @@ meetings, decisions and the commitments ticked in it, plus anything you add your
 a [State of me](https://www.atlassian.com/software/confluence/templates/lennys-state-of-me) for your
 manager (blockers and what you need, current priorities, what's on your radar) or a
 [5-15](https://lethain.com/weekly-updates/) for peers (what moved, decisions, next steps, risks).
-Edit it in the page and copy it as Markdown; past ones stay in `.ata/atualizacoes/`. Ticking a
-commitment in the page stamps the day (`✔ feito AAAA-MM-DD` under it), so the update knows what got
+Edit it in the page and copy it as Markdown; past ones stay in `.ata/updates/`. Ticking a
+commitment in the page stamps the day (`✔ done YYYY-MM-DD` under it), so the update knows what got
 done when.
 
 **Bringing your history in:** drop documents on a person's page in the window (or
@@ -125,7 +127,7 @@ offers to record. A recording left running after the call stops by itself: when 
 go of the microphone, or when nobody on the call has been heard for 10 minutes (after they were
 heard for at least 30 s, so an in-person meeting isn't cut), or at 5 hours, the app warns and stops
 2 minutes later unless you choose *Continuar a gravar*. It notes where the call ended
-(`fim_segundos` in the recording's `meta.json`), and processing keeps only up to there, leaving
+(`end_seconds` in the recording's `meta.json`), and processing keeps only up to there, leaving
 out the room noise that came after.
 
 ## Requirements
@@ -184,7 +186,7 @@ same Markdown files; every change you make there is written straight back to the
   notes, role, email (matches calendar invites) and other spellings of the name. **Preparar 1:1**
   writes a briefing.
 - *Reunião*: summary, transcript with an audio player (click a timestamp to listen), and the voices:
-  name "Pessoa 2" or confirm a name Claude guessed, and ata learns that voice.
+  name "Speaker 2" or confirm a name Claude guessed, and ata learns that voice.
 - *Compromissos*, *Decisões*, search (⌘K) and *Perguntar* (Claude answers from the second brain, read-only).
 
 **URL scheme** (for Raycast, Shortcuts, Stream Deck…):
@@ -202,15 +204,17 @@ open ata://process-pending  # retry recordings that weren't processed
 ata "Call with Acme"              # record until Ctrl+C, then process
 ata --no-summary                  # transcript only, nothing leaves the Mac
 ata process <recording-folder>    # reprocess a recording
-ata refresh reunioes/<note>.md    # summarize a note again and update people/commitments/decisions
-ata name reunioes/<note>.md "Pessoa 2" "Marta"   # name a voice; recognized from now on
-ata apagar reunioes/<note>.md     # delete a meeting and what it left in the second brain (→ .ata/lixo/)
+ata refresh meetings/<note>.md    # summarize a note again and update people/commitments/decisions
+ata name meetings/<note>.md "Speaker 2" "Marta"   # name a voice; recognized from now on
+ata apagar meetings/<note>.md     # delete a meeting and what it left in the second brain (→ .ata/trash/)
 ata briefing "Marta"              # prepare a 1:1
 ata briefing --time "Checkout"    # where a team stands
 ata semana                        # this week's "State of me", for your manager
 ata semana --formato 5-15 --de 2026-11-23 --ate 2026-12-04 --para "o time"
 ata anexar "Marta" notas.docx     # keep documents about a person as context for briefings
 ata serve                         # open the window in your browser
+ata export --out ~/Downloads      # everything in the second brain as one .zip (--no-audio, --no-trash)
+ata migrate                       # convert a second brain from an older ata (runs by itself once)
 ```
 
 **Ask about your meetings:**
@@ -230,7 +234,7 @@ or as environment variables for the CLI.
 |-------------|------------------|-------------------------------------------------|
 | `ATA_BRAIN` | `~/second-brain` | Where notes and audio are stored                |
 | `ATA_LANG`  | `pt`             | Spoken language for Whisper (`auto` to detect)  |
-| `ATA_OWNER` | (none)           | Your name, so the summary knows who "Eu" is     |
+| `ATA_OWNER` | (none)           | Your name, so the summary knows who "Me" is     |
 | `ATA_DIARIZE` | `1`            | `0` to skip separating the other participants   |
 | `ATA_DIARIZE_THRESHOLD` | `0.5` | Voice clustering threshold: lower → more speakers |
 | `ATA_VOICE_THRESHOLD` | `0.6` | How close a voice must be to a known one to get its name |
@@ -272,6 +276,20 @@ Slack message), read only.
 
 Fill in each person's email in the window (or `email:` in their page) so their Jira account is
 found.
+
+## Exporting and older second brains
+
+`ata export` (or **Exportar o second brain…** in the menu, which saves to Downloads) writes
+everything into one `.zip`: notes, people, teams, commitments, decisions, documents, audio, and
+ata's own data (voice prints, briefings, updates, pending recordings, your answers in *Para
+rever*). Unzipped it's the same folder; point `ATA_BRAIN` at it to use it on another Mac.
+
+Second brains made before the structure moved to English (`reunioes/`, `pessoas/`,
+`compromissos.md`, "## Notas", "Pessoa 2"…) are converted once, the first time a newer `ata` or
+Ata.app opens them: a full export is saved to `~/.local/share/ata/backups/` first, then folders,
+frontmatter keys, headings and labels are renamed in place. What meetings, notes and commitments
+say isn't touched. `ata migrate` does the same by hand. If the second brain is a git repository,
+commit afterwards: git sees the renames.
 
 ## A note on consent
 

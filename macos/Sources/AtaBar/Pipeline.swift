@@ -32,7 +32,7 @@ enum Paths {
         }
         return home.appendingPathComponent("second-brain")
     }
-    static var meetings: URL { brain.appendingPathComponent("reunioes") }
+    static var meetings: URL { brain.appendingPathComponent("meetings") }
     static var recordings: URL { brain.appendingPathComponent(".ata/recordings") }
     static var logs: URL { brain.appendingPathComponent(".ata/logs") }
 
@@ -106,6 +106,21 @@ enum Pipeline {
         guard (try? process.run()) != nil else { return false }
         process.waitUntilExit()
         return process.terminationStatus == 0
+    }
+
+    /// Run `ata <args>` and wait, returning its output (stdout and stderr). Call off the main thread.
+    static func runAtaOutput(_ args: [String]) -> (ok: Bool, output: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: Paths.script)
+        process.arguments = args
+        process.environment = environment()
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        guard (try? process.run()) != nil else { return (false, "failed to start \(Paths.script)") }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()  // read before waiting: a full pipe blocks it
+        process.waitUntilExit()
+        return (process.terminationStatus == 0, String(data: data, encoding: .utf8) ?? "")
     }
 
     /// Blocking; call off the main thread.

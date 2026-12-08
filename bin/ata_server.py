@@ -35,7 +35,7 @@ MAX_UPLOAD = 50_000_000  # bytes, for a document dropped on a person
 # ---------------------------------------------------------------- parsing
 
 def sections(text):
-    """{"Resumo": "...", ...} for the "## " sections of a note."""
+    """{"Summary": "...", ...} for the "## " sections of a note."""
     out = {}
     for block in re.split(r"(?m)^## ", text.partition("\n# ")[2])[1:]:
         head, _, body = block.partition("\n")
@@ -48,7 +48,7 @@ TRANSCRIPT_LINE = re.compile(r"^\*\*\[(\d+):(\d+):(\d+)\] ([^:*]+):\*\* ?(.*)$")
 
 def transcript(text):
     lines = []
-    for line in text.partition("## Transcrição")[2].splitlines():
+    for line in text.partition(ata.TRANSCRIPT)[2].splitlines():
         m = TRANSCRIPT_LINE.match(line)
         if m:
             h, mi, se, who, said = m.groups()
@@ -62,14 +62,14 @@ def meeting_summary(path):
     sec = sections(text)
     return {
         "stem": path.stem,
-        "data": fm.get("data", ""),
-        "titulo": fm.get("titulo") or path.stem,
-        "tipo": fm.get("tipo") or "",
-        "duracao_min": fm.get("duracao_min") or 0,
-        "participantes": fm.get("participantes") if isinstance(fm.get("participantes"), list) else [],
+        "data": fm.get("date", ""),
+        "titulo": fm.get("title") or path.stem,
+        "tipo": fm.get("type") or "",
+        "duracao_min": fm.get("duration_min") or 0,
+        "participantes": fm.get("participants") if isinstance(fm.get("participants"), list) else [],
         "tags": fm.get("tags") if isinstance(fm.get("tags"), list) else [],
-        "times_manual": fm.get("times") if isinstance(fm.get("times"), list) else None,
-        "resumo": sec.get("Resumo", ""),
+        "times_manual": fm.get("teams") if isinstance(fm.get("teams"), list) else None,
+        "resumo": sec.get(ata.SECTIONS["summary"][3:], ""),
     }
 
 
@@ -92,14 +92,14 @@ def set_meeting_teams(stem, slugs):
     with LOCK:
         text = note.read_text()
         head, sep, body = text.partition("\n---\n")
-        head = re.sub(r"(?m)^times: .*\n?", "", head).rstrip("\n")
+        head = re.sub(r"(?m)^teams: .*\n?", "", head).rstrip("\n")
         if slugs is not None:
-            head += "\ntimes: " + ata.yaml_list([s for s in dict.fromkeys(slugs) if s in known])
+            head += "\nteams: " + ata.yaml_list([s for s in dict.fromkeys(slugs) if s in known])
         note.write_text(head + sep + body)
 
 
 COMMITMENT = re.compile(
-    r"^- \[( |x|X)\] \*\*([^*]+)\*\*: (.*?)(?: · até (\d{4}-\d{2}-\d{2}))?(?: · \[\[reunioes/([^|\]]+)\|([^\]]*)\]\])?\s*$")
+    r"^- \[( |x|X)\] \*\*([^*]+)\*\*: (.*?)(?: · due (\d{4}-\d{2}-\d{2}))?(?: · \[\[meetings/([^|\]]+)\|([^\]]*)\]\])?\s*$")
 
 
 def line_id(line):
@@ -162,7 +162,7 @@ def edit_commitment(cid, who, what, due, details):
         i = _find_block(blocks, cid)
         line, old = blocks[i]
         done, _, _, _, stem, label = COMMITMENT.match(line).groups()
-        line = (f"- [{done}] **{who}**: {what}" + (f" · até {due}" if due else "")
+        line = (f"- [{done}] **{who}**: {what}" + (f"{ata.DUE}{due}" if due else "")
                 + (f" · {ata.meeting_link(stem, label)}" if stem else ""))
         keep = [d for d in old if d.strip().startswith((CALENDAR_MARK, ata.DONE_MARK))]
         text = [f"  {l.rstrip()}" if l.strip() else "  " for l in (details or "").strip().splitlines()]
@@ -210,7 +210,7 @@ def timeline(text):
     entries = []
     for block in re.split(r"(?m)^### ", text.partition(ata.TIMELINE)[2])[1:]:
         head, _, body = block.partition("\n")
-        m = re.search(r"\[\[reunioes/([^|\]]+)\|([^\]]*)\]\]", head)
+        m = re.search(r"\[\[meetings/([^|\]]+)\|([^\]]*)\]\]", head)
         entries.append({"date": head[:10], "stem": m.group(1) if m else None,
                         "titulo": m.group(2) if m else head,
                         "notas": [l[2:].strip() for l in body.splitlines() if l.startswith("- ")]})
@@ -218,8 +218,8 @@ def timeline(text):
 
 
 def person_notes(text):
-    """The free-form "## Notas" section, without ata's placeholder comment."""
-    body = text.partition("## Notas")[2].partition(ata.TIMELINE)[0]
+    """The free-form "## Notes" section, without ata's placeholder comment."""
+    body = text.partition(ata.NOTES)[2].partition(ata.TIMELINE)[0]
     return re.sub(r"<!--.*?-->", "", body, flags=re.S).strip()
 
 
@@ -234,7 +234,7 @@ def person_summary(p, all_commitments, by_stem):
     mine = [c for c in all_commitments if ata.slugify(c["who"]) in names]
     entries = timeline(text)
     one_on_ones = [e for e in entries if by_stem.get(e["stem"], {}).get("tipo") == "1:1"]
-    last = entries[0]["date"] if entries else (fm.get("ultima_reuniao") or None)
+    last = entries[0]["date"] if entries else (fm.get("last_meeting") or None)
     last_1on1 = one_on_ones[0]["date"] if one_on_ones else None
     signals = []
     if last_1on1:
@@ -245,7 +245,7 @@ def person_summary(p, all_commitments, by_stem):
     if overdue:
         signals.append(f"{overdue} compromisso{'s' if overdue > 1 else ''} atrasado{'s' if overdue > 1 else ''}")
     return {
-        "slug": p["path"].stem, "nome": p["nome"], "papel": fm.get("papel") or "",
+        "slug": p["path"].stem, "nome": p["nome"], "papel": fm.get("role") or "",
         "email": fm.get("email") or "", "aliases": p["aliases"],
         "ultima_reuniao": last, "ultima_1on1": last_1on1, "reunioes": len(entries),
         "abertos": sum(1 for c in mine if not c["done"]), "sinais": signals,
@@ -254,7 +254,7 @@ def person_summary(p, all_commitments, by_stem):
 
 
 def team_notes(text):
-    notes = text.partition("## Notas")[2]
+    notes = text.partition(ata.NOTES)[2]
     return re.sub(r"<!--.*?-->", "", notes, flags=re.S).strip()
 
 
@@ -287,11 +287,11 @@ def team_detail(slug):
     if ata.DECISIONS.exists():
         for block in re.split(r"(?m)^## ", ata.DECISIONS.read_text())[1:]:
             head, _, body = block.partition("\n")
-            m = re.search(r"\[\[reunioes/([^|\]]+)\|([^\]]*)\]\]", head)
+            m = re.search(r"\[\[meetings/([^|\]]+)\|([^\]]*)\]\]", head)
             if m and m.group(1) in stems:
                 data["decisoes"].append({"date": head[:10], "stem": m.group(1), "titulo": m.group(2),
                                          "decisoes": [l[2:] for l in body.splitlines() if l.startswith("- ")]})
-    b = ata.BRIEFINGS / f"time-{slug}.md"
+    b = ata.BRIEFINGS / f"team-{slug}.md"
     if b.exists():
         raw = b.read_text()
         m = re.match(r"<!-- (.*?) -->\n# [^\n]*\n\n", raw)
@@ -319,19 +319,16 @@ def save_team(slug, data):
     with LOCK:
         text = t["path"].read_text()
         if isinstance(data.get("nome"), str) and data["nome"].strip():
-            text = ata.set_frontmatter(text, "nome", json.dumps(data["nome"].strip(), ensure_ascii=False))
-        for key in ata.TEAM_LISTS:
+            text = ata.set_frontmatter(text, "name", json.dumps(data["nome"].strip(), ensure_ascii=False))
+        for key, fm_key in ata.TEAM_LISTS.items():
             if key in data:
                 items = [str(v).strip() for v in data[key] if str(v).strip()]
                 items = list(dict.fromkeys(items))  # no repeats, order kept
-                if re.search(rf"(?m)^{key}:", text.partition("\n---\n")[0]):
-                    text = ata.set_frontmatter(text, key, ata.yaml_list(items))
-                else:
-                    text = text.replace("\n---\n", f"\n{key}: {ata.yaml_list(items)}\n---\n", 1)
+                text = ata.put_frontmatter(text, fm_key, ata.yaml_list(items))
         if "notas" in data:
-            head, sep, _ = text.partition("## Notas")
+            head, sep, _ = text.partition(ata.NOTES)
             if not sep:
-                head, sep = text.rstrip() + "\n\n", "## Notas"
+                head, sep = text.rstrip() + "\n\n", ata.NOTES
             notes = data["notas"].strip()
             text = head + sep + "\n\n" + (notes + "\n" if notes else "")
         t["path"].write_text(text)
@@ -360,7 +357,7 @@ def delete_team(slug):
         raise KeyError("time não encontrado")
     with LOCK:
         t["path"].unlink()
-        (ata.BRIEFINGS / f"time-{slug}.md").unlink(missing_ok=True)
+        (ata.BRIEFINGS / f"team-{slug}.md").unlink(missing_ok=True)
 
 
 def find_slug(slug):
@@ -376,7 +373,7 @@ def duplicates():
         text = p["path"].read_text()
         entries = timeline(text)
         return {"slug": p["path"].stem, "nome": p["nome"], "aliases": p["aliases"],
-                "papel": ata.frontmatter(text).get("papel") or "", "reunioes": len(entries),
+                "papel": ata.frontmatter(text).get("role") or "", "reunioes": len(entries),
                 "ultima": entries[0] if entries else None}
     return [{"pessoa": brief(p), "candidatos": [dict(brief(q), motivo=why) for q, why in cands]}
             for p, cands in ata.duplicate_suggestions()]
@@ -387,27 +384,27 @@ def duplicates():
 # Everything ata wasn't sure about, as questions answered with one click: the same
 # person twice, voices without a name, people only mentioned, commitments that look
 # done or are late, people and meetings that look like they belong to a team. An
-# answer either changes the files or is remembered (.ata/rever-ignorado.json) so the
-# same question doesn't come back.
+# answer either changes the files or is remembered (.ata/review-dismissed.json) so the
+# same question doesn't come back. Its keys: "voices:<stem>", "done:<commitment id>",
+# "keep:<person>", "team:<person>:<team>", "meeting:<stem>".
 
 def review_ignored():
-    return set(ata.load_json(ata.BRAIN / ".ata" / "rever-ignorado.json", []))
+    return set(ata.load_json(ata.STATE / "review-dismissed.json", []))
 
 
 def review_ignore(key):
     with LOCK:
-        f = ata.BRAIN / ".ata" / "rever-ignorado.json"
-        ata.save_json(f, sorted(review_ignored() | {str(key)}))
+        ata.save_json(ata.STATE / "review-dismissed.json", sorted(review_ignored() | {str(key)}))
 
 
-PENDING_VOICE = ("desconhecido", "claude", "calendario", "sem-voz")
+PENDING_VOICE = ("unknown", "guessed", "calendar", "no-voice")
 
 
 def review_voices(ignored, known, all_c):
     out = []
     for f in sorted(ata.MEETINGS.glob("*.md"), reverse=True)[:60]:
         stem = f.stem
-        if f"vozes:{stem}" in ignored:
+        if f"voices:{stem}" in ignored:
             continue
         text = f.read_text()
         voices = ata.load_json(ata.SPEAKERS / f"{stem}.json", {})
@@ -417,23 +414,23 @@ def review_voices(ignored, known, all_c):
             said.setdefault(l["who"], []).append(l)
         labels = {k: v.get("source", "") for k, v in voices.items() if v.get("source") in PENDING_VOICE and k in said}
         for who in said:
-            if re.fullmatch(r"Pessoa \d+", who) and who not in voices:
-                labels[who] = "sem-voz"
+            if ata.SPEAKER_LABEL.fullmatch(who) and who not in voices:
+                labels[who] = "no-voice"
         if not labels:
             continue
         fm = ata.frontmatter(text)
-        named = {k for k, v in voices.items() if v.get("source") in ("voz", "confirmado")}
+        named = {k for k, v in voices.items() if v.get("source") in ("voice", "confirmed")}
         options = [g["nome"] for g in ata.note_guests(fm)]
-        for n in fm.get("participantes") or []:
+        for n in fm.get("participants") or []:
             p = ata.find_person(n, known)
             name = p["nome"] if p else n
-            if isinstance(n, str) and not ata.is_owner(n) and not re.fullmatch(r"Pessoa \d+|Outros", n):
+            if isinstance(n, str) and not ata.is_owner(n) and not ata.SPEAKER_LABEL.fullmatch(n) and n != ata.OTHERS:
                 options.append(name)
-        link = f"[[reunioes/{stem}|"  # meetings from before invitees were kept: whoever it mentions
+        link = f"[[meetings/{stem}|"  # meetings from before invitees were kept: whoever it mentions
         options += [p["nome"] for p in known if link in p["path"].read_text()]
         options = [o for o in dict.fromkeys(options) if o not in named]
         open_ = sum(1 for c in all_c if not c["done"] and c["stem"] == stem and c["who"] in labels)
-        out.append({"stem": stem, "titulo": fm.get("titulo") or stem, "data": fm.get("data", ""),
+        out.append({"stem": stem, "titulo": fm.get("title") or stem, "data": fm.get("date", ""),
                     "compromissos": open_, "sugestoes": options,
                     "falantes": [{"label": k, "source": src, "t": said[k][0]["t"],
                                   "amostra": " ".join(l["text"] for l in sorted(said[k], key=lambda l: -len(l["text"]))[:2])[:220]}
@@ -445,7 +442,7 @@ def participations(known):
     """slug -> number of meetings the person was listed as present in."""
     count = {}
     for f in ata.MEETINGS.glob("*.md"):
-        for n in ata.frontmatter(f.read_text()).get("participantes") or []:
+        for n in ata.frontmatter(f.read_text()).get("participants") or []:
             p = ata.find_person(n, known) if isinstance(n, str) else None
             if p:
                 count[p["path"].stem] = count.get(p["path"].stem, 0) + 1
@@ -461,7 +458,7 @@ def review_only_mentioned(ignored, known, all_teams):
     out = []
     for p in known:
         slug = p["path"].stem
-        if present.get(slug) or f"manter:{slug}" in ignored or ata.person_keys(p) & in_team:
+        if present.get(slug) or f"keep:{slug}" in ignored or ata.person_keys(p) & in_team:
             continue
         text = p["path"].read_text()
         entries = timeline(text)
@@ -484,24 +481,24 @@ def review_teams(ignored, known, all_teams):
     for t in all_teams:
         seen = {}
         for stem, _, _ in ata.team_meetings(t, all_teams, known):
-            for n in ata.frontmatter((ata.MEETINGS / f"{stem}.md").read_text()).get("participantes") or []:
+            for n in ata.frontmatter((ata.MEETINGS / f"{stem}.md").read_text()).get("participants") or []:
                 p = ata.find_person(n, known) if isinstance(n, str) else None
                 if p and not ata.is_owner(p["nome"]) and not (ata.person_keys(p) & in_any):
                     seen[p["path"].stem] = (p, seen.get(p["path"].stem, (p, 0))[1] + 1)
         for slug, (p, n) in seen.items():
-            if n >= 2 and f"time:{slug}:{t['slug']}" not in ignored:
-                out.append({"tipo": "membro", "chave": f"time:{slug}:{t['slug']}", "pessoa": {"slug": slug, "nome": p["nome"]},
+            if n >= 2 and f"team:{slug}:{t['slug']}" not in ignored:
+                out.append({"tipo": "membro", "chave": f"team:{slug}:{t['slug']}", "pessoa": {"slug": slug, "nome": p["nome"]},
                             "time": {"slug": t["slug"], "nome": t["nome"]}, "reunioes": n})
     since = f"{dt.date.today() - dt.timedelta(days=30):%Y-%m-%d}"
     for m in meetings(with_teams=True):
-        if m["times"] or m["times_manual"] is not None or m["data"][:10] < since or f"reuniao:{m['stem']}" in ignored:
+        if m["times"] or m["times_manual"] is not None or m["data"][:10] < since or f"meeting:{m['stem']}" in ignored:
             continue
         others = [ata.find_person(n, known) for n in m["participantes"] if isinstance(n, str) and not ata.is_owner(n)]
         others = [p for p in others if p]
         best = max(all_teams, key=lambda t: sum(1 for p in others if ata.person_keys(p) & ata.team_member_keys(t, known)))
         hits = sum(1 for p in others if ata.person_keys(p) & ata.team_member_keys(best, known))
         if hits:
-            out.append({"tipo": "reuniao", "chave": f"reuniao:{m['stem']}", "reuniao": {"stem": m["stem"], "titulo": m["titulo"], "data": m["data"]},
+            out.append({"tipo": "reuniao", "chave": f"meeting:{m['stem']}", "reuniao": {"stem": m["stem"], "titulo": m["titulo"], "data": m["data"]},
                         "time": {"slug": best["slug"], "nome": best["nome"]}, "pessoas": hits, "total": len(others)})
     return out
 
@@ -513,9 +510,9 @@ def review():
     by_line = {c["id"]: c for c in all_c if not c["done"]}
     feitos = []
     for sug in ata.load_json(ata.DONE_SUGGESTIONS, []):
-        c = by_line.get(line_id(sug.get("linha", "")))
-        if c and f"feito:{c['id']}" not in ignored:
-            feitos.append(dict(c, evidencia=sug.get("evidencia", ""), fonte=sug.get("stem")))
+        c = by_line.get(line_id(sug.get("line", "")))
+        if c and f"done:{c['id']}" not in ignored:
+            feitos.append(dict(c, evidencia=sug.get("evidence", ""), fonte=sug.get("stem")))
     seen_feitos = {c["id"] for c in feitos}
     mentions = ata.load_json(ata.MENTIONS, {})
     data = {
@@ -555,7 +552,7 @@ def search(q):
             continue
         a, b = max(0, i - 80), min(len(text), i + len(q) + 120)
         kind = "reuniao" if f.parent == ata.MEETINGS else "pessoa" if f.parent == ata.PEOPLE else "ficheiro"
-        title = ata.frontmatter(text).get("titulo") or ata.frontmatter(text).get("nome") or f.stem
+        title = ata.frontmatter(text).get("title") or ata.frontmatter(text).get("name") or f.stem
         hits.append({"kind": kind, "stem": f.stem, "titulo": title, "count": low.count(q),
                      "snippet": ("…" if a else "") + text[a:b].replace("\n", " ") + ("…" if b < len(text) else "")})
     return hits[:50]
@@ -570,14 +567,14 @@ def update_file(uid):
 
 def update_summary(f):
     fm = ata.frontmatter(f.read_text())
-    return {"id": f.stem, "de": fm.get("de", ""), "ate": fm.get("ate", ""), "formato": fm.get("formato") or "5-15",
-            "para": fm.get("para", ""), "notas": fm.get("notas", ""), "gerado": fm.get("gerado", "")}
+    return {"id": f.stem, "de": fm.get("from", ""), "ate": fm.get("to", ""), "formato": fm.get("format") or "5-15",
+            "para": fm.get("audience", ""), "notas": fm.get("notes", ""), "gerado": fm.get("generated", "")}
 
 
 # ---------------------------------------------------------------- writes
 
 def toggle_commitment(cid):
-    """Tick or untick; a ticked commitment gets "  ✔ feito <today>" under it, which
+    """Tick or untick; a ticked commitment gets "  ✔ done <today>" under it, which
     the weekly update uses to know what got done in a period."""
     with LOCK:
         blocks = ata.commitment_blocks(ata.COMMITMENTS.read_text().splitlines())
@@ -602,7 +599,7 @@ def add_commitment(who, what, due, details=""):
         raise ValueError("prazo deve ser AAAA-MM-DD")
     with LOCK:
         text = ata.COMMITMENTS.read_text() if ata.COMMITMENTS.exists() else ata.COMMITMENTS_HEADER
-        line = f"- [ ] **{who}**: {what}" + (f" · até {due}" if due else "")
+        line = f"- [ ] **{who}**: {what}" + (f"{ata.DUE}{due}" if due else "")
         extra = "".join(f"  {l.rstrip()}\n" for l in (details or "").strip().splitlines() if l.strip())
         ata.COMMITMENTS.write_text(text.rstrip("\n") + "\n" + line + "\n" + extra)
         return line_id(line)
@@ -616,17 +613,13 @@ def save_person(slug, data):
         text = p["path"].read_text()
         if "notas" in data:
             notes = data["notas"].strip()
-            head, sep, rest = text.partition("## Notas")
+            head, sep, rest = text.partition(ata.NOTES)
             tail = rest.partition(ata.TIMELINE)
             text = (head + sep + "\n\n" + (notes + "\n\n" if notes else "")
                     + (tail[1] + tail[2] if tail[1] else ""))
-        for key in ("papel", "email"):
+        for key, fm_key in (("papel", "role"), ("email", "email")):
             if key in data:
-                value = json.dumps(str(data[key]).strip(), ensure_ascii=False)
-                if re.search(rf"(?m)^{key}:", text.partition("\n---\n")[0]):
-                    text = ata.set_frontmatter(text, key, value)
-                else:
-                    text = text.replace("\n---\n", f"\n{key}: {value}\n---\n", 1)
+                text = ata.put_frontmatter(text, fm_key, json.dumps(str(data[key]).strip(), ensure_ascii=False))
         if "aliases" in data:
             aliases = [a.strip() for a in data["aliases"] if isinstance(a, str) and a.strip()]
             text = ata.set_frontmatter(text, "aliases", ata.yaml_list(aliases))
@@ -673,9 +666,9 @@ def append_note(name, note):
     p = find_slug(slug)
     with LOCK:
         text = p["path"].read_text()
-        head, sep, rest = text.partition("## Notas")
+        head, sep, rest = text.partition(ata.NOTES)
         if not sep:
-            raise ValueError("a página da pessoa não tem secção Notas")
+            raise ValueError(f"a página da pessoa não tem secção {ata.NOTES[3:]}")
         notes, tsep, tail = rest.partition(ata.TIMELINE)
         notes = notes.strip()
         notes = (notes + "\n" if notes else "") + f"- {dt.date.today():%Y-%m-%d}: {note}"
@@ -701,10 +694,10 @@ def ask(question, session=None):
         session = str(uuid.uuid4())
         cmd[2:2] = ["--session-id", session]
         question += ACTIONS_HINT.format(owner=ata.OWNER or "o utilizador", today=dt.date.today().isoformat())
-        question += ("\n\n(Os times estão em times/<time>.md: membros e onde o time vive no Jira, Confluence e Slack. "
+        question += ("\n\n(Os times estão em teams/<time>.md: membros e onde o time vive no Jira, Confluence e Slack. "
                      "Uma reunião é do time se o título o nomeia ou se os membros são a maioria dos participantes.)")
         question += ("\n\n(Documentos sobre cada pessoa — notas antigas, avaliações — estão em "
-                     "pessoas/anexos/<pessoa>/; dos .docx/.pdf lê o .txt ao lado.)")
+                     "people/attachments/<pessoa>/; dos .docx/.pdf lê o .txt ao lado.)")
         if ata.ATLASSIAN:
             question += ("\n\n(Podes ler o Jira e o Confluence da empresa se ajudar a responder; "
                          "cita as ligações dos tickets e páginas que usares.)")
@@ -807,16 +800,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise KeyError("reunião não encontrada")
             text = f.read_text()
             data = meeting_summary(f)
-            data["secoes"] = {k: v for k, v in sections(text).items() if k != "Transcrição"}
+            data["secoes"] = {k: v for k, v in sections(text).items() if k != ata.TRANSCRIPT[3:]}
             data["transcricao"] = transcript(text)
             data["audio"] = ata.frontmatter(text).get("audio", "")
             voices = ata.load_json(ata.SPEAKERS / f"{stem}.json", {})
             data["falantes"] = [{"label": k, "source": v.get("source", "")} for k, v in voices.items()]
             data["convidados"] = [g["nome"] for g in ata.note_guests(ata.frontmatter(text))]
-            # meetings from before voice prints: still let "Pessoa N" be named
+            # meetings from before voice prints: still let "Speaker N" be named
             for label in sorted({l["who"] for l in data["transcricao"]}):
-                if re.fullmatch(r"Pessoa \d+", label) and label not in voices:
-                    data["falantes"].append({"label": label, "source": "sem-voz"})
+                if ata.SPEAKER_LABEL.fullmatch(label) and label not in voices:
+                    data["falantes"].append({"label": label, "source": "no-voice"})
             known = ata.people()
             all_teams = ata.teams()
             data["times"] = [{"slug": t["slug"], "nome": t["nome"]} for t in
@@ -842,7 +835,7 @@ class Handler(BaseHTTPRequestHandler):
             out = []
             for block in re.split(r"(?m)^## ", ata.DECISIONS.read_text())[1:]:
                 head, _, body = block.partition("\n")
-                m = re.search(r"\[\[reunioes/([^|\]]+)\|([^\]]*)\]\]", head)
+                m = re.search(r"\[\[meetings/([^|\]]+)\|([^\]]*)\]\]", head)
                 out.append({"date": head[:10], "stem": m.group(1) if m else None,
                             "titulo": m.group(2) if m else head,
                             "decisoes": [l[2:] for l in body.splitlines() if l.startswith("- ")]})

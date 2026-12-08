@@ -5,8 +5,8 @@
   ata process <folder> [title]     (re)process an existing recording
   ata refresh <note.md>...         summarize a note again and update people/commitments/decisions
   ata apagar <note.md>...          delete a meeting: its note, audio and every entry it left in the
-                                   second brain (files go to .ata/lixo/, so it can be undone by hand)
-  ata name <note.md> <label> <name> [<label> <name>]...   name voices ("Pessoa 2" → "Marta");
+                                   second brain (files go to .ata/trash/, so it can be undone by hand)
+  ata name <note.md> <label> <name> [<label> <name>]...   name voices ("Speaker 2" → "Marta");
                                    ata learns them for next time
   ata juntar                       list pages that look like the same person ("Inês" / "Inês Souza")
   ata juntar "Inês" "Inês Souza"   fold the first page into the second; "Inês" becomes an alias
@@ -19,6 +19,11 @@
   ata anexar "Nome" <file>...      keep documents about a person (md, txt, doc/docx, pdf, rtf, odt,
                                    html) as context for their briefings: old 1:1 notes, reviews…
   ata serve [--port N]             open the second brain in the browser (team, people, commitments…)
+  ata export [--out DIR] [--no-audio] [--no-trash]
+                                   everything in the second brain as one .zip (notes, people, teams,
+                                   commitments, decisions, audio, voice prints, briefings, updates)
+  ata migrate                      convert a second brain made by an older ata to the current format
+                                   (done by itself the first time; a full export is saved first)
   ata --no-summary ...             don't send the transcript to Claude for a summary
 
 Audio and transcription never leave the Mac. Only the summary uses Claude
@@ -28,7 +33,7 @@ Settings come from the environment or from ~/.config/ata/env (KEY=VALUE lines;
 the menu bar app doesn't see your shell's environment, so prefer the file):
   ATA_BRAIN   second brain folder (default ~/second-brain)
   ATA_LANG    spoken language for Whisper (default pt; "auto" to detect)
-  ATA_OWNER   your name, so the summary knows who "Eu" is (optional)
+  ATA_OWNER   your name, so the summary knows who "Me" is (optional)
   ATA_DIARIZE set to 0 to skip telling apart the other participants
   ATA_DIARIZE_THRESHOLD  speaker clustering threshold (default 0.5; lower = more speakers)
   ATA_VOICE_THRESHOLD    how similar a voice must be to a known one to be named (default 0.6)
@@ -65,9 +70,29 @@ def load_config(path=HOME / ".config/ata/env"):
 
 load_config()
 BRAIN = Path(os.environ.get("ATA_BRAIN", HOME / "second-brain"))
-MEETINGS = BRAIN / "reunioes"
+
+# ---------------------------------------------------------------- the second brain's format
+#
+# Everything ata reads back from the files is named here, in English, whatever language
+# the meetings are in: folders, frontmatter keys, section headings, transcript labels.
+# The content (summaries, notes, commitments) stays in the language of each meeting.
+# Brains written by older versions (Portuguese names: reunioes/, pessoas/, "## Notas"…)
+# are converted once by `ata migrate` (see the migration section at the end).
+
+SCHEMA = 2
+STATE = BRAIN / ".ata"                    # ata's own data: not for editing by hand
+BRAIN_INFO = STATE / "brain.json"         # {"schema": 2}
+MEETINGS = BRAIN / "meetings"
 AUDIO = MEETINGS / "audio"
-RECORDINGS = BRAIN / ".ata" / "recordings"
+RECORDINGS = STATE / "recordings"
+TRASH = STATE / "trash"
+ME = "Me"                                 # the owner's own track in a transcript
+OTHERS = "Others"                         # the other side, when voices couldn't be told apart
+SPEAKER = "Speaker"                       # "Speaker 1", "Speaker 2"…: voices told apart, not named yet
+SPEAKER_LABEL = re.compile(rf"{SPEAKER} \d+")
+TRANSCRIPT = "## Transcript"
+NOTES = "## Notes"
+DUE = " · due "                           # "- [ ] **Who**: what · due 2026-12-10 · [[meetings/…]]"
 MODELS = HOME / ".local/share/ata/models"
 WHISPER_MODEL = MODELS / "ggml-large-v3-turbo-q5_0.bin"
 VAD_MODEL = MODELS / "ggml-silero-v5.1.2.bin"
@@ -217,7 +242,7 @@ def finish_diarization(proc):
         return None, {}
     out, _ = proc.communicate()
     if proc.returncode != 0:
-        log("separação de vozes falhou; a usar \"Outros\"")
+        log(f"separação de vozes falhou; a usar \"{OTHERS}\"")
         return None, {}
     try:
         data = json.loads(out)
@@ -234,11 +259,11 @@ def finish_diarization(proc):
 #
 # Each diarized speaker comes with a voice embedding. Once you tell ata who a voice
 # is (`ata name`, or the app), the embedding goes into a small library, and in later
-# meetings that voice is labeled with the person's name instead of "Pessoa N".
+# meetings that voice is labeled with the person's name instead of "Speaker N".
 # Embeddings stay on this Mac, in <brain>/.ata/ (not in git).
 
-VOICES = BRAIN / ".ata" / "voices.json"          # {name: {"vector": [...], "samples": n}}
-SPEAKERS = BRAIN / ".ata" / "speakers"           # <meeting stem>.json: {label: {...}}
+VOICES = STATE / "voices.json"          # {name: {"vector": [...], "samples": n}}
+SPEAKERS = STATE / "speakers"           # <meeting stem>.json: {label: {...}}
 VOICE_THRESHOLD = float(os.environ.get("ATA_VOICE_THRESHOLD", 0.6))
 
 
@@ -297,10 +322,10 @@ def enroll_voice(name, vector):
 def label_speakers(words, turns, known=None):
     """Attach a speaker label to each of the others' words, picking the voice that
     overlaps the word the most. Voices in `known` ({speaker_id: name}) get that name;
-    the rest are "Pessoa N" by order of first appearance.
+    the rest are "Speaker N" by order of first appearance.
     Returns (labeled words, {speaker_id: label})."""
     if not turns:
-        return [(s, e, t, "Outros") for s, e, t in words], {}
+        return [(s, e, t, OTHERS) for s, e, t in words], {}
     speakers = []
     for start, end, _ in words:
         # A word's start time is the unreliable part (it can absorb a preceding pause),
@@ -328,7 +353,7 @@ def label_speakers(words, turns, known=None):
             speakers[i] = speakers[i + 1]
 
     # Short interjections ("ainda", "até") can fall between diarization turns: give
-    # them to the closest labeled word nearby rather than leaving them as "Outros".
+    # them to the closest labeled word nearby rather than leaving them as "Others".
     for i in range(len(words)):
         if speakers[i] is not None:
             continue
@@ -348,11 +373,11 @@ def label_speakers(words, turns, known=None):
     labeled = []
     for (start, end, text), spk in zip(words, speakers):
         if spk is None:
-            labeled.append((start, end, text, "Outros"))
+            labeled.append((start, end, text, OTHERS))
             continue
         if spk not in names:
             unknown += 1
-            names[spk] = f"Pessoa {unknown}"
+            names[spk] = f"{SPEAKER} {unknown}"
         labeled.append((start, end, text, names[spk]))
     return labeled, names
 
@@ -377,52 +402,55 @@ def merge(mine, others):
 
 # ---------------------------------------------------------------- summary
 
-SUMMARY_PROMPT = """Abaixo está a transcrição automática de uma reunião de {date} (pode ter erros
-de reconhecimento). "Eu" é {owner}; "Outros" são os restantes participantes.
+# The prompt and the JSON keys are in English; the values come back in the language the
+# meeting was held in, so a meeting in English gets an English summary, one in
+# Portuguese a Portuguese one, with the same structure in the files.
+SUMMARY_PROMPT = """Below is the automatic transcript of a meeting on {date} (it may contain speech
+recognition errors). "{me}" is {owner}; "{others}" are the other participants.
 {hint}
-Responde APENAS com um objeto JSON válido, sem texto à volta, com estas chaves:
-- "titulo": título curto e específico (máx. 8 palavras)
-- "tipo": um de "1:1", "equipa", "cliente", "entrevista", "outra"
-- "resumo": 3 a 6 frases com o essencial
-- "decisoes": lista de strings com decisões tomadas (vazia se nenhuma)
-- "acoes": lista de objetos {{"quem": "...", "o_que": "...", "prazo": "AAAA-MM-DD ou null"}}
-  com o que alguém se comprometeu a fazer. Para o que o "Eu" assumiu, "quem" é "{owner}".
-  Converte prazos relativos ("quarta", "amanhã") em datas a partir de {date}.
-- "topicos": lista de tópicos discutidos (frases curtas)
-- "participantes": nomes de quem esteve presente (só os que conseguires inferir; não incluas
-  pessoas apenas mencionadas)
-- "pessoas": lista de objetos {{"nome": "...", "notas": ["..."]}}, um por pessoa identificada
-  pelo nome, presente ou só mencionada com relevância (exceto {owner}), com o que um gestor
-  quereria lembrar sobre essa
-  pessoa: preocupações, bloqueios, feedback dado ou recebido, carreira, estado de espírito,
-  contexto pessoal que ela partilhou. Notas curtas e factuais; lista vazia se nada relevante.
-- "tags": 2 a 5 tags em minúsculas, sem espaços (ex.: "cliente", "produto", "contratacao")
-Escreve os valores na língua da reunião.{known}
+Reply ONLY with a valid JSON object, no text around it, with these keys:
+- "title": short, specific title (8 words at most)
+- "type": one of "1:1", "team", "client", "interview", "other"
+- "summary": 3 to 6 sentences with what matters
+- "decisions": list of strings, the decisions made (empty if none)
+- "actions": list of objects {{"who": "...", "what": "...", "due": "YYYY-MM-DD or null"}}
+  with what someone committed to do. For what "{me}" took on, "who" is "{owner}".
+  Turn relative deadlines ("Wednesday", "tomorrow") into dates counting from {date}.
+- "topics": list of topics discussed (short phrases)
+- "participants": names of who was present (only those you can infer; leave out people who
+  were only mentioned)
+- "people": list of objects {{"name": "...", "notes": ["..."]}}, one per person identified by
+  name, present or only mentioned in a relevant way (except {owner}), with what a manager would
+  want to remember about that person: concerns, blockers, feedback given or received, career,
+  mood, personal context they shared. Short, factual notes; empty list if nothing relevant.
+- "tags": 2 to 5 lowercase tags without spaces or accents (e.g. "client", "product", "hiring")
+Write every value (titles, summary, decisions, actions, topics, notes, tags) in the language
+the meeting was held in, not in the language of these instructions.{known}
 
-TRANSCRIÇÃO:
+TRANSCRIPT:
 """
 
 WEEKDAYS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira",
             "sábado", "domingo"]
 
 KNOWN_PEOPLE_PROMPT = """
-Pessoas já conhecidas: {names}. Se um participante for uma delas, usa exatamente esse nome
-(o nome antes dos parênteses; entre parênteses estão outros nomes por que é conhecida).
-Se só se ouvir o primeiro nome e ele for de uma única pessoa conhecida que está nos convidados
-do calendário, usa o nome completo dela."""
+People already known: {names}. If a participant is one of them, use exactly that name
+(the name before the parentheses; in parentheses are other names they go by).
+If only a first name is heard and it belongs to exactly one known person who is among the
+calendar invitees, use their full name."""
 
 SPEAKERS_PROMPT = """
-"Pessoa 1", "Pessoa 2"… são vozes diferentes separadas automaticamente (pode haver erros).
-Acrescenta a chave "falantes": objeto que mapeia cada "Pessoa N" para o nome real dessa pessoa
-SÓ se for claro pela conversa (ex.: alguém responde a "Pedro, consegues…?"); caso contrário null.
+"{speaker} 1", "{speaker} 2"… are different voices told apart automatically (there may be mistakes).
+Add the key "speakers": an object mapping each "{speaker} N" to that person's real name
+ONLY if the conversation makes it clear (e.g. someone answers "Pedro, can you…?"); otherwise null.
 """
 
 
 DONE_PROMPT = """
-Compromissos ainda em aberto, de reuniões anteriores:
+Commitments still open, from earlier meetings:
 {items}
-Acrescenta a chave "feitos": lista de objetos {{"n": número, "evidencia": "o que foi dito, numa frase"}}
-SÓ para os compromissos acima que a conversa mostra claramente que já foram feitos; [] se nenhum.
+Add the key "done": list of objects {{"n": number, "evidence": "what was said, in one sentence"}}
+ONLY for the commitments above that the conversation clearly shows are already done; [] if none.
 """
 
 
@@ -431,7 +459,7 @@ def open_commitment_lines(before_stem=None, limit=60):
     if not COMMITMENTS.exists():
         return []
     def earlier(line):
-        m = re.search(r"\[\[reunioes/([^|\]]+)\|", line)
+        m = re.search(r"\[\[meetings/([^|\]]+)\|", line)
         return not before_stem or (m.group(1) < before_stem if m else True)
     lines = [b[0] for b in commitment_blocks(COMMITMENTS.read_text().splitlines())
              if b[0].startswith("- [ ] **") and earlier(b[0])]
@@ -443,15 +471,15 @@ def summarize(transcript, title_hint, when, speakers=(), attendees=(), before_st
         log("claude CLI não encontrado; sem resumo")
         return None
     pending = open_commitment_lines(before_stem)
-    items = "\n".join(f"{i}. " + re.sub(r" · \[\[reunioes/[^\]]*\]\]", "", l[6:]) for i, l in enumerate(pending, 1))
+    items = "\n".join(f"{i}. " + re.sub(r" · \[\[meetings/[^\]]*\]\]", "", l[6:]) for i, l in enumerate(pending, 1))
     known = [p["nome"] + (f" ({', '.join(p['aliases'])})" if p["aliases"] else "") for p in people()]
     prompt = SUMMARY_PROMPT.format(
-        date=f"{when:%Y-%m-%d} ({WEEKDAYS[when.weekday()]})",
-        owner=OWNER or "Eu",
+        date=f"{when:%Y-%m-%d} ({when:%A})", me=ME, others=OTHERS,
+        owner=OWNER or ME,
         known=KNOWN_PEOPLE_PROMPT.format(names=", ".join(known)) if known else "",
-        hint=(f'O utilizador indicou o tema: "{title_hint}".\n' if title_hint else "")
-        + (f"Convidados no calendário: {', '.join(attendees)}.\n" if attendees else "")
-        + (SPEAKERS_PROMPT if speakers else "")
+        hint=(f'The user gave the topic: "{title_hint}".\n' if title_hint else "")
+        + (f"Calendar invitees: {', '.join(attendees)}.\n" if attendees else "")
+        + (SPEAKERS_PROMPT.format(speaker=SPEAKER) if speakers else "")
         + (DONE_PROMPT.format(items=items) if pending else ""))
     try:
         out = subprocess.run(
@@ -460,11 +488,11 @@ def summarize(transcript, title_hint, when, speakers=(), attendees=(), before_st
             capture_output=True, text=True, timeout=600, cwd=tempfile.gettempdir()).stdout
         summary = json.loads(out[out.index("{"): out.rindex("}") + 1])
         done = []
-        for d in summary.get("feitos") or []:  # numbers back to the lines they stand for
+        for d in summary.get("done") or []:  # numbers back to the lines they stand for
             n = d.get("n") if isinstance(d, dict) else None
             if isinstance(n, int) and 1 <= n <= len(pending):
-                done.append({"linha": pending[n - 1], "evidencia": str(d.get("evidencia") or "").strip()})
-        summary["feitos"] = done
+                done.append({"line": pending[n - 1], "evidence": str(d.get("evidence") or "").strip()})
+        summary["done"] = done
         return summary
     except Exception as exc:  # the summary is optional: never lose a transcript over it
         log(f"resumo falhou ({exc}); a guardar só a transcrição")
@@ -474,24 +502,24 @@ def summarize(transcript, title_hint, when, speakers=(), attendees=(), before_st
 # ---------------------------------------------------------------- note
 
 def apply_speaker_names(transcript, names):
-    """Replace "Pessoa N" labels with the names Claude could infer from the conversation."""
+    """Replace "Speaker N" labels with the names Claude could infer from the conversation."""
     if not isinstance(names, dict):
         return transcript
     for label, name in names.items():
-        if name and isinstance(name, str) and re.fullmatch(r"Pessoa \d+", label):
+        if name and isinstance(name, str) and SPEAKER_LABEL.fullmatch(label):
             transcript = transcript.replace(f"] {label}:**", f"] {name.strip()}:**")
     return transcript
 
 
 def rename_voices(speaker_voices, names):
-    """Follow Claude's "Pessoa N" -> name guesses in the per-meeting voice file."""
+    """Follow Claude's "Speaker N" -> name guesses in the per-meeting voice file."""
     if not isinstance(names, dict):
         return speaker_voices
     out = {}
     for label, v in speaker_voices.items():
         name = names.get(label)
-        if isinstance(name, str) and name.strip() and v["source"] == "desconhecido":
-            out[name.strip()] = dict(v, source="claude")
+        if isinstance(name, str) and name.strip() and v["source"] == "unknown":
+            out[name.strip()] = dict(v, source="guessed")
         else:
             out[label] = v
     return out
@@ -508,8 +536,8 @@ def rename_speaker(note_path, label, name, resummarize=True):
     if label != name:
         text = text.replace(f"] {label}:**", f"] {name}:**")
         note_path.write_text(text)
-        # what "Pessoa 2" committed to in this meeting is now that person's
-        link = f"[[reunioes/{note_path.stem}|"
+        # what "Speaker 2" committed to in this meeting is now that person's
+        link = f"[[meetings/{note_path.stem}|"
         if COMMITMENTS.exists() and link in COMMITMENTS.read_text():
             lines = COMMITMENTS.read_text().splitlines()
             COMMITMENTS.write_text("\n".join(
@@ -519,7 +547,7 @@ def rename_speaker(note_path, label, name, resummarize=True):
     entry = voices.pop(label, None)
     if entry:
         enroll_voice(name, entry["vector"])
-        voices[name] = dict(entry, source="confirmado")
+        voices[name] = dict(entry, source="confirmed")
         save_json(voices_file, voices)
     if resummarize and label != name:
         refresh(note_path)
@@ -528,7 +556,7 @@ def rename_speaker(note_path, label, name, resummarize=True):
 
 def slugify(text):
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
-    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:60] or "reuniao"
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:60] or "meeting"
 
 
 def yaml_list(items):
@@ -537,34 +565,35 @@ def yaml_list(items):
 
 def build_note(when, minutes, summary, transcript, title, audio_rel, guests=()):
     s = summary or {}
-    title = s.get("titulo") or title or "Reunião"
+    title = s.get("title") or title or "Meeting"
+    kind = s.get("type") if s.get("type") in MEETING_TYPES else "other"
     parts = [
         "---",
-        f"data: {when:%Y-%m-%d %H:%M}",
-        f"duracao_min: {minutes}",
-        f"titulo: {json.dumps(title, ensure_ascii=False)}",
-        f"tipo: {json.dumps(s.get('tipo') or 'outra', ensure_ascii=False)}",
-        f"participantes: {yaml_list(s.get('participantes', []))}",
+        f"date: {when:%Y-%m-%d %H:%M}",
+        f"duration_min: {minutes}",
+        f"title: {json.dumps(title, ensure_ascii=False)}",
+        f"type: {json.dumps(kind)}",
+        f"participants: {yaml_list(s.get('participants', []))}",
         f"tags: {yaml_list(s.get('tags', []))}",
         f"audio: {audio_rel}",
     ]
-    if guests:  # calendar invitees, "Nome <email>": who people are, beyond the first name heard
-        parts.append(f"convidados: {yaml_list([guest_label(g) for g in guests])}")
+    if guests:  # calendar invitees, "Name <email>": who people are, beyond the first name heard
+        parts.append(f"invitees: {yaml_list([guest_label(g) for g in guests])}")
     parts += ["---", "", f"# {title}", ""]
     if summary:
-        parts += ["## Resumo", "", s.get("resumo", ""), ""]
-        if s.get("decisoes"):
-            parts += ["## Decisões", ""] + [f"- {d}" for d in s["decisoes"]] + [""]
-        if s.get("acoes"):
-            # The checklist with status lives in compromissos.md; this is the snapshot.
-            parts += ["## Ações", ""]
-            for a in s["acoes"]:
-                prazo = f" (até {a['prazo']})" if a.get("prazo") else ""
-                parts.append(f"- **{a.get('quem', '?')}**: {a.get('o_que', '')}{prazo}")
+        parts += [SECTIONS["summary"], "", s.get("summary", ""), ""]
+        if s.get("decisions"):
+            parts += [SECTIONS["decisions"], ""] + [f"- {d}" for d in s["decisions"]] + [""]
+        if s.get("actions"):
+            # The checklist with status lives in commitments.md; this is the snapshot.
+            parts += [SECTIONS["actions"], ""]
+            for a in s["actions"]:
+                due = f" (due {a['due']})" if a.get("due") else ""
+                parts.append(f"- **{a.get('who', '?')}**: {a.get('what', '')}{due}")
             parts.append("")
-        if s.get("topicos"):
-            parts += ["## Tópicos", ""] + [f"- {t}" for t in s["topicos"]] + [""]
-    parts += ["## Transcrição", "", transcript or "_(sem fala detetada)_", ""]
+        if s.get("topics"):
+            parts += [SECTIONS["topics"], ""] + [f"- {t}" for t in s["topics"]] + [""]
+    parts += [TRANSCRIPT, "", transcript or NO_SPEECH, ""]
     return title, "\n".join(parts)
 
 
@@ -572,50 +601,55 @@ def build_note(when, minutes, summary, transcript, title, audio_rel, guests=()):
 #
 # Besides one note per meeting, ata keeps three kinds of files up to date. All plain
 # Markdown, safe to edit by hand; every automatic entry links back to its meeting
-# ([[reunioes/<stem>|…]]), which is also how re-processing a meeting replaces its
+# ([[meetings/<stem>|…]]), which is also how re-processing a meeting replaces its
 # entries instead of duplicating them.
 #
-#   pessoas/<nome>.md   one page per person: free notes (never touched) + a timeline
-#   compromissos.md     who committed to what, as a checklist
-#   decisoes.md         decisions, newest meeting first
-#   times/<nome>.md     a team: members, Jira projects, Confluence spaces, Slack channels, notes
-#   pessoas/anexos/<nome>/   documents about a person (the originals, plus a
-#                            "<file>.txt" with the text of the ones that aren't text)
+#   people/<name>.md    one page per person: free notes (never touched) + a timeline
+#   commitments.md      who committed to what, as a checklist
+#   decisions.md        decisions, newest meeting first
+#   teams/<name>.md     a team: members, Jira projects, Confluence spaces, Slack channels, notes
+#   people/attachments/<name>/   documents about a person (the originals, plus a
+#                                "<file>.txt" with the text of the ones that aren't text)
 
-PEOPLE = BRAIN / "pessoas"
-ATTACHMENTS = PEOPLE / "anexos"
-TEAMS = BRAIN / "times"   # times/<nome>.md: members, and where the team lives in Jira/Confluence/Slack
-COMMITMENTS = BRAIN / "compromissos.md"
-DECISIONS = BRAIN / "decisoes.md"
-TIMELINE = "## Linha do tempo"
+PEOPLE = BRAIN / "people"
+ATTACHMENTS = PEOPLE / "attachments"
+TEAMS = BRAIN / "teams"   # teams/<name>.md: members, and where the team lives in Jira/Confluence/Slack
+COMMITMENTS = BRAIN / "commitments.md"
+DECISIONS = BRAIN / "decisions.md"
+TIMELINE = "## Timeline"
+MEETING_TYPES = ("1:1", "team", "client", "interview", "other")
+SECTIONS = {"summary": "## Summary", "decisions": "## Decisions", "actions": "## Action items",
+            "topics": "## Topics"}
+NO_SPEECH = "_(no speech detected)_"
+ATTENDED = "Attended the meeting."   # a timeline entry when the summary had nothing on the person
 
 PERSON_TEMPLATE = """---
-nome: {name}
-papel: ""
+name: {name}
+role: ""
 aliases: []
-ultima_reuniao: {date}
+last_meeting: {date}
 ---
 
 # {title}
 
-## Notas
+## Notes
 
-<!-- Escreve aqui à vontade: o ata só acrescenta linhas aqui quando confirmas em Perguntar. -->
+<!-- Yours to write: ata only adds a dated line here when you confirm one proposed in Ask. -->
 
 {timeline}
 
-<!-- O ata acrescenta uma entrada por reunião em que esta pessoa aparece, a mais recente primeiro. -->
+<!-- ata adds an entry for each meeting this person is in, newest first. -->
 """
 
-COMMITMENTS_HEADER = """# Compromissos
+COMMITMENTS_HEADER = """# Commitments
 
-<!-- O ata acrescenta aqui o que ficou combinado em cada reunião.
-     Marca [x] quando estiver feito; podes editar ou apagar linhas à vontade. -->
+<!-- ata adds what was agreed in each meeting here.
+     Tick [x] when it's done; edit or delete lines as you like. -->
 """
 
-DECISIONS_HEADER = """# Decisões
+DECISIONS_HEADER = """# Decisions
 
-<!-- O ata acrescenta aqui as decisões de cada reunião, a mais recente primeiro. -->
+<!-- ata adds each meeting's decisions here, newest first. -->
 """
 
 
@@ -640,19 +674,19 @@ def set_frontmatter(text, key, value):
 
 
 def people():
-    """Known people from pessoas/*.md: [{"nome", "aliases", "path"}]."""
+    """Known people from people/*.md: [{"nome", "aliases", "path", "email"}]."""
     found = []
     for path in sorted(PEOPLE.glob("*.md")):
         fm = frontmatter(path.read_text())
         aliases = fm.get("aliases") if isinstance(fm.get("aliases"), list) else []
-        found.append({"nome": fm.get("nome") or path.stem, "aliases": aliases, "path": path,
+        found.append({"nome": fm.get("name") or path.stem, "aliases": aliases, "path": path,
                       "email": str(fm.get("email") or "").strip().lower()})
     return found
 
 
 def is_owner(name):
     key = slugify(name)
-    return key == "eu" or (OWNER and key in (slugify(OWNER), slugify(OWNER.split()[0])))
+    return key == slugify(ME) or (OWNER and key in (slugify(OWNER), slugify(OWNER.split()[0])))
 
 
 def find_person(name, known):
@@ -678,7 +712,7 @@ def put_frontmatter(text, key, value):
 #
 # The calendar knows people better than the conversation: "Inês Souza <ines@…>"
 # where the transcript only says "Inês". Invitees are kept in the meeting note
-# (`convidados`) and used to give pages a full name and an email.
+# (`invitees`) and used to give pages a full name and an email.
 
 def guest_label(g):
     return f"{g['nome']} <{g['email']}>" if g.get("email") else g["nome"]
@@ -693,8 +727,8 @@ def parse_guest(text):
 
 
 def note_guests(fm):
-    return [parse_guest(g) for g in fm.get("convidados") or [] if str(g).strip()] \
-        if isinstance(fm.get("convidados"), list) else []
+    return [parse_guest(g) for g in fm.get("invitees") or [] if str(g).strip()] \
+        if isinstance(fm.get("invitees"), list) else []
 
 
 def meta_guests(meta):
@@ -728,9 +762,9 @@ def guest_for(name, guests):
 # people without a page are kept here, per meeting, until the owner chooses to follow
 # them (a page with those entries) or to ignore the name for good.
 
-DONE_SUGGESTIONS = BRAIN / ".ata" / "sugestoes-feitos.json"   # [{"linha", "stem", "evidencia"}]
-MENTIONS = BRAIN / ".ata" / "mencionadas.json"   # {name: [{"stem", "titulo", "data", "notas"}]}
-IGNORED = BRAIN / ".ata" / "pessoas-ignoradas.json"   # [slug, ...]
+DONE_SUGGESTIONS = STATE / "done-suggestions.json"   # [{"line", "stem", "evidence"}]
+MENTIONS = STATE / "mentions.json"   # {name: [{"stem", "title", "date", "notes"}]}
+IGNORED = STATE / "ignored-people.json"   # [slug, ...]
 
 
 def ignored_names():
@@ -743,8 +777,8 @@ def remember_mention(name, notes, stem, title, when):
     mentions = load_json(MENTIONS, {})
     key = next((k for k in mentions if slugify(k) == slugify(name)), name)
     entries = [e for e in mentions.get(key, []) if e.get("stem") != stem]
-    entries.append({"stem": stem, "titulo": title, "data": f"{when:%Y-%m-%d}",
-                    "notas": [n for n in notes if isinstance(n, str) and n.strip()]})
+    entries.append({"stem": stem, "title": title, "date": f"{when:%Y-%m-%d}",
+                    "notes": [n for n in notes if isinstance(n, str) and n.strip()]})
     mentions[key] = sorted(entries, key=lambda e: e["stem"], reverse=True)
     save_json(MENTIONS, mentions)
 
@@ -766,7 +800,7 @@ def follow_mention(name):
     known = people()
     PEOPLE.mkdir(parents=True, exist_ok=True)
     for e in reversed(mentions[key]):
-        update_person(key, e["notas"], e["stem"], e["titulo"], dt.datetime.strptime(e["data"], "%Y-%m-%d"), known)
+        update_person(key, e["notes"], e["stem"], e["title"], dt.datetime.strptime(e["date"], "%Y-%m-%d"), known)
     del mentions[key]
     save_json(MENTIONS, mentions)
     return find_person(key, people())
@@ -779,7 +813,7 @@ def ignore_name(name):
 
 
 def archive_person(person):
-    """Put away a page (it goes to .ata/lixo/pessoas/) and stop following the name."""
+    """Put away a page (it goes to .ata/trash/people/) and stop following the name."""
     LIXO_PESSOAS.mkdir(parents=True, exist_ok=True)
     (BRIEFINGS / f"{person['path'].stem}.md").unlink(missing_ok=True)
     shutil.move(str(person["path"]), str(LIXO_PESSOAS / person["path"].name))
@@ -793,10 +827,10 @@ def archive_person(person):
 # yet, so the meeting starts a new page. ata doesn't guess silently: it spots the
 # likely pairs and asks, and the answer sticks. "Yes" folds one page into the other
 # and keeps the short name as an alias (so the next meeting lands in the right
-# place); "no" is remembered in .ata/pessoas-distintas.json.
+# place); "no" is remembered in .ata/distinct-people.json.
 
-DISTINCT = BRAIN / ".ata" / "pessoas-distintas.json"   # [[slug, slug], ...]
-LIXO_PESSOAS = BRAIN / ".ata" / "lixo" / "pessoas"
+DISTINCT = STATE / "distinct-people.json"   # [[slug, slug], ...]
+LIXO_PESSOAS = TRASH / "people"
 
 
 def name_tokens(name):
@@ -882,7 +916,7 @@ def duplicate_suggestions(known=None):
 def merge_people(src, dst):
     """`src` is `dst` under another name: move src's meetings, notes, documents, teams,
     commitments and voice to dst, keep src's names as dst's aliases, and retire src's
-    page to .ata/lixo/pessoas/. Returns dst's name."""
+    page to .ata/trash/people/. Returns dst's name."""
     if src["path"] == dst["path"]:
         raise ValueError("é a mesma página")
     s_text, d_text = src["path"].read_text(), dst["path"].read_text()
@@ -897,28 +931,28 @@ def merge_people(src, dst):
     d_tl = d_tl.lstrip("\n")
     for section in re.split(r"(?m)^(?=### )", s_text.partition(TIMELINE)[2])[1:]:
         first = section.splitlines()[0]
-        m = re.search(r"\[\[reunioes/([^|\]]+)\|", first)
+        m = re.search(r"\[\[meetings/([^|\]]+)\|", first)
         if not m:
             d_tl = d_tl.rstrip("\n") + "\n\n" + section.strip("\n") + "\n"
             continue
         stem = m.group(1)
         existing = next((s for s in re.split(r"(?m)^(?=### )", d_tl)
-                         if s.startswith("### ") and f"[[reunioes/{stem}|" in s.splitlines()[0]), None)
+                         if s.startswith("### ") and f"[[meetings/{stem}|" in s.splitlines()[0]), None)
         if existing:
             bullets = [l for s in (existing, section) for l in s.splitlines() if l.startswith("- ")]
             bullets = list(dict.fromkeys(bullets))
             if len(bullets) > 1:
-                bullets = [b for b in bullets if b != "- Participou na reunião."]
+                bullets = [b for b in bullets if b != f"- {ATTENDED}"]
             section = existing.splitlines()[0] + "\n\n" + "\n".join(bullets) + "\n"
         d_tl = upsert_section(d_tl, "### ", stem, section)
     text = d_head + TIMELINE + "\n\n" + d_tl.lstrip("\n")
 
     # free-form notes: src's go under dst's, marked
-    s_notes = re.sub(r"<!--.*?-->", "", s_text.partition("## Notas")[2].partition(TIMELINE)[0], flags=re.S).strip()
-    if s_notes and "## Notas" in text:
-        head, sep, rest = text.partition("## Notas")
+    s_notes = re.sub(r"<!--.*?-->", "", s_text.partition(NOTES)[2].partition(TIMELINE)[0], flags=re.S).strip()
+    if s_notes and NOTES in text:
+        head, sep, rest = text.partition(NOTES)
         notes, tsep, tail = rest.partition(TIMELINE)
-        notes = notes.rstrip() + f"\n\n(da página “{src['nome']}”)\n{s_notes}"
+        notes = notes.rstrip() + f"\n\n(from the page “{src['nome']}”)\n{s_notes}"
         text = head + sep + notes + "\n\n" + tsep + tail
 
     # names, role, email, last meeting
@@ -929,12 +963,12 @@ def merge_people(src, dst):
             aliases.append(name)
             dst_keys.add(slugify(name))
     text = put_frontmatter(text, "aliases", yaml_list(aliases))
-    for key in ("papel", "email"):
+    for key in ("role", "email"):
         if not str(d_fm.get(key) or "").strip() and str(s_fm.get(key) or "").strip():
             text = put_frontmatter(text, key, json.dumps(str(s_fm[key]).strip(), ensure_ascii=False))
-    last = max(str(s_fm.get("ultima_reuniao") or ""), str(d_fm.get("ultima_reuniao") or ""))
+    last = max(str(s_fm.get("last_meeting") or ""), str(d_fm.get("last_meeting") or ""))
     if last:
-        text = put_frontmatter(text, "ultima_reuniao", last)
+        text = put_frontmatter(text, "last_meeting", last)
     dst["path"].write_text(text)
 
     # documents
@@ -961,7 +995,7 @@ def merge_people(src, dst):
             return (q is not None and q["path"] == src["path"]) or (q is None and slugify(name) in src_keys)
         if any(is_src(n) for n in t["membros"]):
             membros = list(dict.fromkeys(dst["nome"] if is_src(n) else n for n in t["membros"]))
-            t["path"].write_text(set_frontmatter(t["path"].read_text(), "membros", yaml_list(membros)))
+            t["path"].write_text(set_frontmatter(t["path"].read_text(), "members", yaml_list(membros)))
 
     # commitments: "**Inês**:" becomes "**Inês Souza**:"
     if COMMITMENTS.exists():
@@ -996,19 +1030,19 @@ def merge_people(src, dst):
 
 
 def meeting_link(stem, label):
-    return f"[[reunioes/{stem}|{label}]]"
+    return f"[[meetings/{stem}|{label}]]"
 
 
 def upsert_section(text, level, stem, block):
     """Replace (or add) the section of `text` that links to meeting `stem`, keeping
     sections ordered newest first. Sections start with `level` (e.g. "### ")."""
     preamble, *sections = re.split(rf"(?m)^(?={re.escape(level)})", text)
-    sections = [s for s in sections if f"[[reunioes/{stem}|" not in s.splitlines()[0]]
+    sections = [s for s in sections if f"[[meetings/{stem}|" not in s.splitlines()[0]]
     if block:
         sections.append(block.rstrip("\n") + "\n\n")
 
     def key(section):
-        m = re.search(r"\[\[reunioes/([^|\]]+)", section.splitlines()[0])
+        m = re.search(r"\[\[meetings/([^|\]]+)", section.splitlines()[0])
         return m.group(1) if m else ""
     sections.sort(key=key, reverse=True)
     body = "".join(sections).rstrip("\n")
@@ -1044,7 +1078,7 @@ def adopt_guest(person, heard, guest, known):
             and not any(slugify(guest["nome"]) in person_keys(q) for q in others):
         person["aliases"] = [*person["aliases"], person["nome"]]
         person["nome"] = guest["nome"]
-        text = set_frontmatter(text, "nome", json.dumps(guest["nome"], ensure_ascii=False))
+        text = set_frontmatter(text, "name", json.dumps(guest["nome"], ensure_ascii=False))
         text = re.sub(r"(?m)^# .*$", f"# {guest['nome']}", text, count=1)
         changed = True
     if heard and slugify(heard) not in person_keys(person):
@@ -1079,12 +1113,12 @@ def update_person(name, notes, stem, title, when, known, guests=()):
     if TIMELINE not in text:
         text = text.rstrip("\n") + f"\n\n{TIMELINE}\n"
     head, _, timeline = text.partition(TIMELINE)
-    notes = [n for n in notes if isinstance(n, str) and n.strip()] or ["Participou na reunião."]
+    notes = [n for n in notes if isinstance(n, str) and n.strip()] or [ATTENDED]
     block = f"### {when:%Y-%m-%d} · {meeting_link(stem, title)}\n\n" + "".join(f"- {n}\n" for n in notes)
     text = head + TIMELINE + "\n\n" + upsert_section(timeline.lstrip("\n"), "### ", stem, block).lstrip("\n")
-    last = frontmatter(text).get("ultima_reuniao", "")
+    last = frontmatter(text).get("last_meeting", "")
     if f"{when:%Y-%m-%d}" > str(last):
-        text = set_frontmatter(text, "ultima_reuniao", f"{when:%Y-%m-%d}")
+        text = put_frontmatter(text, "last_meeting", f"{when:%Y-%m-%d}")
     path.write_text(text)
     return person["nome"]
 
@@ -1112,28 +1146,28 @@ def commitment_blocks(lines):
 
 
 def update_commitments(actions, stem, when):
-    """Merge one meeting's commitments into compromissos.md. Items already there are
+    """Merge one meeting's commitments into commitments.md. Items already there are
     kept as they are (ticked, edited, with details): a rephrased duplicate isn't added
     again. Open items from this meeting that nobody touched and that the new summary
     no longer has are dropped."""
     lines = (COMMITMENTS.read_text() if COMMITMENTS.exists() else COMMITMENTS_HEADER).splitlines()
-    mine = f"[[reunioes/{stem}|"
+    mine = f"[[meetings/{stem}|"
     blocks = commitment_blocks(lines)
     ours = [b for b in blocks if mine in b[0] and re.match(r"- \[[ xX]\] ", b[0])]
     text_of = lambda b: b[0][6:].split(" · ")[0]
     used = {id(b) for b in ours if b[1] or not b[0].startswith("- [ ] ")}  # ticked or with details
     new = []
     for a in actions:
-        what = (a.get("o_que") or "").strip()
+        what = (a.get("what") or "").strip()
         if not what:
             continue
-        who = (a.get("quem") or "?").strip()
-        who = (OWNER or "Eu") if is_owner(who) else who
+        who = (a.get("who") or "?").strip()
+        who = (OWNER or ME) if is_owner(who) else who
         match = next((b for b in ours if text_of(b).startswith(f"**{who}**:") and same_commitment(text_of(b), what)), None)
         if match is not None:
             used.add(id(match))
             continue
-        due = f" · até {a['prazo']}" if a.get("prazo") else ""
+        due = f"{DUE}{a['due']}" if a.get("due") else ""
         new.append(f"- [ ] **{who}**: {what}{due} · {meeting_link(stem, f'{when:%Y-%m-%d}')}")
     ours_ids = {id(b) for b in ours}
     blocks = [b for b in blocks if id(b) not in ours_ids or id(b) in used]
@@ -1155,34 +1189,34 @@ def update_decisions(decisions, stem, title, when):
 def update_brain(summary, stem, title, when, guests=()):
     """Spread one meeting's summary into the people, commitments and decisions files.
     People who were only mentioned get no page of their own unless they already have
-    one: they wait in .ata/mencionadas.json until the owner says to follow them."""
+    one: they wait in .ata/mentions.json until the owner says to follow them."""
     forget_mentions(stem)
     if not summary:
         return
     PEOPLE.mkdir(parents=True, exist_ok=True)
     known = people()
     notes = {}
-    for p in summary.get("pessoas") or []:
-        if isinstance(p, dict) and isinstance(p.get("nome"), str):
-            notes.setdefault(p["nome"].strip(), []).extend(p.get("notas") or [])
+    for p in summary.get("people") or []:
+        if isinstance(p, dict) and isinstance(p.get("name"), str):
+            notes.setdefault(p["name"].strip(), []).extend(p.get("notes") or [])
     present = set()
-    for name in summary.get("participantes") or []:
+    for name in summary.get("participants") or []:
         if isinstance(name, str):
             notes.setdefault(name.strip(), [])
             present.add(slugify(name))
     for name, person_notes in notes.items():
-        if not name or is_owner(name) or re.fullmatch(r"Pessoa \d+|Outros", name):
+        if not name or is_owner(name) or SPEAKER_LABEL.fullmatch(name) or name == OTHERS:
             continue
         if slugify(name) in present or guest_for(name, guests) or find_person(name, known):
             update_person(name, person_notes, stem, title, when, known, guests)
         else:
             remember_mention(name, person_notes, stem, title, when)
-    update_commitments([a for a in summary.get("acoes") or [] if isinstance(a, dict)], stem, when)
+    update_commitments([a for a in summary.get("actions") or [] if isinstance(a, dict)], stem, when)
     suggestions = [s for s in load_json(DONE_SUGGESTIONS, []) if s.get("stem") != stem]
-    suggestions += [dict(d, stem=stem) for d in summary.get("feitos") or [] if isinstance(d, dict) and d.get("linha")]
+    suggestions += [dict(d, stem=stem) for d in summary.get("done") or [] if isinstance(d, dict) and d.get("line")]
     if suggestions or DONE_SUGGESTIONS.exists():
         save_json(DONE_SUGGESTIONS, suggestions)
-    update_decisions([d for d in summary.get("decisoes") or [] if isinstance(d, str)], stem, title, when)
+    update_decisions([d for d in summary.get("decisions") or [] if isinstance(d, str)], stem, title, when)
 
 
 def file_note(when, minutes, summary, transcript, title_hint, stem, audio_rel, guests=()):
@@ -1191,7 +1225,7 @@ def file_note(when, minutes, summary, transcript, title_hint, stem, audio_rel, g
     if not guests and old_head:  # re-summarizing: the invitees came with the recording
         guests = note_guests(frontmatter(old_head + "\n---\n"))
     title, note = build_note(when, minutes, summary, transcript, title_hint, audio_rel, guests)
-    kept = re.search(r"(?m)^times: .*$", old_head)  # teams linked by hand
+    kept = re.search(r"(?m)^teams: .*$", old_head)  # teams linked by hand
     if kept:
         note = note.replace("\n---\n", f"\n{kept.group(0)}\n---\n", 1)
     note_path.write_text(note)
@@ -1201,13 +1235,13 @@ def file_note(when, minutes, summary, transcript, title_hint, stem, audio_rel, g
 
 def delete_meeting(note_path):
     """Remove a meeting from the second brain: its entries on people's pages and in
-    decisoes.md, its untouched open commitments (ticked, edited or detailed ones stay,
-    without the link), and its note, audio and voices, which go to .ata/lixo/<stem>/."""
+    decisions.md, its untouched open commitments (ticked, edited or detailed ones stay,
+    without the link), and its note, audio and voices, which go to .ata/trash/<stem>/."""
     note_path = Path(note_path).resolve()
     if note_path.parent != MEETINGS.resolve() or not note_path.exists():
         sys.exit(f"não é uma reunião do second brain: {note_path}")
     stem = note_path.stem
-    link = f"[[reunioes/{stem}|"
+    link = f"[[meetings/{stem}|"
     forget_mentions(stem)
     for p in PEOPLE.glob("*.md"):
         text = p.read_text()
@@ -1222,9 +1256,9 @@ def delete_meeting(note_path):
     if COMMITMENTS.exists() and link in COMMITMENTS.read_text():
         update_commitments([], stem, dt.datetime.now())  # drops the untouched open ones
         lines = COMMITMENTS.read_text().splitlines()
-        COMMITMENTS.write_text("\n".join(re.sub(rf" · \[\[reunioes/{re.escape(stem)}\|[^\]]*\]\]", "", l)
+        COMMITMENTS.write_text("\n".join(re.sub(rf" · \[\[meetings/{re.escape(stem)}\|[^\]]*\]\]", "", l)
                                          for l in lines) + "\n")
-    trash = BRAIN / ".ata" / "lixo" / stem
+    trash = TRASH / stem
     trash.mkdir(parents=True, exist_ok=True)
     audio = frontmatter(note_path.read_text()).get("audio") or ""
     for f in (note_path, MEETINGS / audio if audio else None, SPEAKERS / f"{stem}.json"):
@@ -1336,7 +1370,7 @@ def claude_cmd(*tools):
 
 # ---------------------------------------------------------------- briefings
 
-BRIEFINGS = BRAIN / ".ata" / "briefings"
+BRIEFINGS = STATE / "briefings"
 
 BRIEFING_PROMPT = """És o assistente de {owner}, que é gestor(a) de engenharia. Prepara um briefing curto
 para a próxima conversa com {name}, a partir das notas abaixo (página da pessoa, compromissos
@@ -1362,16 +1396,16 @@ NOTAS:
 
 # ---------------------------------------------------------------- teams
 #
-# A team is a page listing its members (by name, as in pessoas/) and where its work
+# A team is a page listing its members (by name, as in people/) and where its work
 # lives elsewhere (Jira project keys, Confluence spaces, Slack channels). Meetings
 # aren't tagged by hand: a meeting belongs to a team when its title names the team,
 # or when the team's members are most of the people in it (a 1:1 with a member
 # counts), so it stays right as members change. A meeting can also be linked by hand
-# (`times: [...]` in its frontmatter, `[]` for none), which overrides the rule.
+# (`teams: [...]` in its frontmatter, `[]` for none), which overrides the rule.
 
 TEAM_TEMPLATE = """---
-nome: {name}
-membros: []
+name: {name}
+members: []
 aliases: []
 jira: []
 confluence: []
@@ -1380,11 +1414,13 @@ slack: []
 
 # {title}
 
-## Notas
+## Notes
 
-<!-- Missão, objetivos do trimestre, rituais, o que está em jogo. O ata não mexe aqui. -->
+<!-- Mission, the quarter's goals, rituals, what's at stake. ata doesn't touch this. -->
 """
-TEAM_LISTS = ("membros", "aliases", "jira", "confluence", "slack")
+# The lists in a team's frontmatter, by the name the code and the window use for them.
+TEAM_LISTS = {"membros": "members", "aliases": "aliases", "jira": "jira", "confluence": "confluence",
+              "slack": "slack"}
 
 
 def teams():
@@ -1392,9 +1428,9 @@ def teams():
     found = []
     for path in sorted(TEAMS.glob("*.md")):
         fm = frontmatter(path.read_text())
-        team = {"nome": fm.get("nome") or path.stem, "slug": path.stem, "path": path}
-        for key in TEAM_LISTS:
-            team[key] = [str(v) for v in fm.get(key)] if isinstance(fm.get(key), list) else []
+        team = {"nome": fm.get("name") or path.stem, "slug": path.stem, "path": path}
+        for key, fm_key in TEAM_LISTS.items():
+            team[key] = [str(v) for v in fm.get(fm_key)] if isinstance(fm.get(fm_key), list) else []
         found.append(team)
     return found
 
@@ -1422,7 +1458,7 @@ def team_member_keys(team, known):
 
 def meeting_teams(participants, title, known_teams, known, explicit=None):
     """The teams a meeting belongs to (see the comment above). `explicit` is the
-    meeting's own `times:` list, set by hand: when there is one, it wins."""
+    meeting's own `teams:` list, set by hand: when there is one, it wins."""
     if isinstance(explicit, list):
         chosen = {slugify(str(x)) for x in explicit}
         return [t for t in known_teams if t["slug"] in chosen]
@@ -1447,8 +1483,8 @@ def team_meetings(team, known_teams=None, known=None):
     for note in sorted(MEETINGS.glob("*.md"), reverse=True):
         text = note.read_text()
         fm = frontmatter(text)
-        parts = fm.get("participantes") if isinstance(fm.get("participantes"), list) else []
-        if any(t["slug"] == team["slug"] for t in meeting_teams(parts, fm.get("titulo"), known_teams, known, fm.get("times"))):
+        parts = fm.get("participants") if isinstance(fm.get("participants"), list) else []
+        if any(t["slug"] == team["slug"] for t in meeting_teams(parts, fm.get("title"), known_teams, known, fm.get("teams"))):
             out.append((note.stem, fm, text))
     return out
 
@@ -1465,15 +1501,15 @@ def team_context(team, max_meetings=6):
     commitments = []
     for line, details in commitment_blocks(COMMITMENTS.read_text().splitlines() if COMMITMENTS.exists() else []):
         m = re.match(r"- \[ \] \*\*([^*]+)\*\*: ", line)
-        if m and (slugify(m.group(1)) in keys or any(f"reunioes/{s}|" in line for s in stems)):
+        if m and (slugify(m.group(1)) in keys or any(f"meetings/{s}|" in line for s in stems)):
             commitments.append("\n".join([line, *details]))
     people_part = []
     for p in members:
         page = p["path"].read_text()
-        notes, _, timeline = page.partition("## Notas")[2].partition(TIMELINE)
+        notes, _, timeline = page.partition(NOTES)[2].partition(TIMELINE)
         entries = re.split(r"(?m)^### ", timeline)[1:3]
         people_part.append(f"### {p['nome']}\n{notes.strip()}\n" + "".join("### " + e for e in entries))
-    summaries = [f"### Reunião {stem}\n" + text.partition("## Transcrição")[0] for stem, _, text in meetings[:max_meetings]]
+    summaries = [f"### Reunião {stem}\n" + text.partition(TRANSCRIPT)[0] for stem, _, text in meetings[:max_meetings]]
     return "\n\n".join([
         f"## Página do time {team['nome']}\n{team['path'].read_text()}",
         "## Membros\n" + ("\n\n".join(people_part) or "(sem membros com página)"),
@@ -1633,7 +1669,7 @@ def person_context(person, max_meetings=4):
     the summaries (not transcripts) of the last meetings they appear in."""
     page = person["path"].read_text()
     names = {slugify(person["nome"]), *(slugify(a) for a in person["aliases"])}
-    stems = re.findall(r"\[\[reunioes/([^|\]]+)", page.partition(TIMELINE)[2])
+    stems = re.findall(r"\[\[meetings/([^|\]]+)", page.partition(TIMELINE)[2])
     commitments = []
     for line, details in commitment_blocks(COMMITMENTS.read_text().splitlines() if COMMITMENTS.exists() else []):
         m = re.match(r"- \[ \] \*\*([^*]+)\*\*: (.*)", line)
@@ -1641,13 +1677,13 @@ def person_context(person, max_meetings=4):
             continue
         who, rest = slugify(m.group(1)), slugify(m.group(2) + " " + " ".join(details))
         if who in names or (is_owner(m.group(1)) and (
-                any(f"reunioes/{s}|" in line for s in stems) or any(n and n in rest for n in names))):
+                any(f"meetings/{s}|" in line for s in stems) or any(n and n in rest for n in names))):
             commitments.append("\n".join([line, *details]))
     meetings = []
     for stem in sorted(set(stems), reverse=True)[:max_meetings]:
         note = MEETINGS / f"{stem}.md"
         if note.exists():
-            meetings.append(f"### Reunião {stem}\n" + note.read_text().partition("## Transcrição")[0])
+            meetings.append(f"### Reunião {stem}\n" + note.read_text().partition(TRANSCRIPT)[0])
     docs = attachments_context(person)
     return "\n\n".join([f"## Página de {person['nome']}\n{page}",
                           "## Compromissos em aberto\n" + ("\n".join(commitments) or "(nenhum)"),
@@ -1689,7 +1725,7 @@ def briefing(name):
     if person is None:
         team = find_team(name)
         if team is None:
-            sys.exit(f"não conheço ninguém (nem nenhum time) chamado {name} (ver pessoas/ e times/)")
+            sys.exit(f"não conheço ninguém (nem nenhum time) chamado {name} (ver people/ e teams/)")
         return team_briefing(team)
     prompt = BRIEFING_PROMPT.format(owner=OWNER or "o utilizador", name=person["nome"],
                                     today=f"{dt.date.today():%Y-%m-%d} ({WEEKDAYS[dt.date.today().weekday()]})")
@@ -1717,10 +1753,10 @@ def briefing(name):
 # peers (lethain.com/weekly-updates). Built from the
 # meetings of the period (summaries, not transcripts), its decisions and the
 # commitments ticked in it (the web page stamps the day a commitment is ticked), plus
-# the owner's own notes for the "how I'm doing" part. Kept in .ata/atualizacoes/.
+# the owner's own notes for the "how I'm doing" part. Kept in .ata/updates/.
 
-UPDATES = BRAIN / ".ata" / "atualizacoes"
-DONE_MARK = "✔ feito "  # detail line under a ticked commitment: "  ✔ feito 2026-12-04"
+UPDATES = STATE / "updates"
+DONE_MARK = "✔ done "  # detail line under a ticked commitment: "  ✔ done 2026-12-04"
 
 UPDATE_INTRO = """És o assistente de {owner}, gestor(a) de engenharia. Escreve, na primeira pessoa (como {owner}),
 {what} do período {start} a {end}, para {audience}. Hoje é {today}.
@@ -1788,9 +1824,9 @@ def update_context(start, end, notes=""):
     meetings = []
     for path in sorted(MEETINGS.glob("*.md")):
         text = path.read_text()
-        day = str(frontmatter(text).get("data") or path.stem)[:10]
+        day = str(frontmatter(text).get("date") or path.stem)[:10]
         if s <= day <= e:
-            meetings.append(f"### Reunião {path.stem}\n" + text.partition("## Transcrição")[0].strip())
+            meetings.append(f"### Reunião {path.stem}\n" + text.partition(TRANSCRIPT)[0].strip())
     done, open_, made = [], [], []
     lines = COMMITMENTS.read_text().splitlines() if COMMITMENTS.exists() else []
     for line, details in commitment_blocks(lines):
@@ -1798,7 +1834,7 @@ def update_context(start, end, notes=""):
         if not m:
             continue
         stamp = next((d.strip()[len(DONE_MARK):][:10] for d in details if d.strip().startswith(DONE_MARK)), "")
-        link = re.search(r"\[\[reunioes/(\d{4}-\d{2}-\d{2})", line)
+        link = re.search(r"\[\[meetings/(\d{4}-\d{2}-\d{2})", line)
         made_in_period = bool(link and s <= link.group(1) <= e)
         item = "\n".join([line, *(d for d in details if not d.strip().startswith(DONE_MARK))])
         if m.group(1) != " ":
@@ -1827,7 +1863,7 @@ def update_context(start, end, notes=""):
 
 
 def weekly_update(start, end, audience="", notes="", fmt="state-of-me"):
-    """Generate the update, save it in .ata/atualizacoes/<start>_<end>.md and return its id."""
+    """Generate the update, save it in .ata/updates/<start>_<end>_<format>.md and return its id."""
     if not shutil.which("claude"):
         sys.exit("a atualização precisa do Claude Code (claude) instalado")
     if end < start:
@@ -1861,8 +1897,8 @@ def weekly_update(start, end, audience="", notes="", fmt="state-of-me"):
     UPDATES.mkdir(parents=True, exist_ok=True)
     uid = f"{start:%Y-%m-%d}_{end:%Y-%m-%d}_{fmt}"
     (UPDATES / f"{uid}.md").write_text(
-        f"---\nde: {start}\nate: {end}\nformato: {fmt}\npara: {json.dumps(audience, ensure_ascii=False)}\n"
-        f"gerado: {dt.datetime.now():%Y-%m-%d %H:%M}\nnotas: {json.dumps(notes.strip(), ensure_ascii=False)}\n---\n\n{text}\n")
+        f"---\nfrom: {start}\nto: {end}\nformat: {fmt}\naudience: {json.dumps(audience, ensure_ascii=False)}\n"
+        f"generated: {dt.datetime.now():%Y-%m-%d %H:%M}\nnotes: {json.dumps(notes.strip(), ensure_ascii=False)}\n---\n\n{text}\n")
     return uid
 
 
@@ -1875,9 +1911,10 @@ def process(folder, title_hint=None, with_summary=True):
         r"\d{4}-\d{2}-\d{2}-\d{6}", folder.name) else dt.datetime.now()
     meta = load_json(folder / "meta.json", {})  # written by the app: calendar event, if any
     seconds = max(duration_seconds(mic), duration_seconds(system))
-    # The app stopped a recording left running after the call (fim_segundos: where the
-    # call ended): what came after is the room, not the meeting.
-    limit = meta.get("fim_segundos") if isinstance(meta.get("fim_segundos"), (int, float)) else None
+    # The app stopped a recording left running after the call (end_seconds: where the
+    # call ended): what came after is the room, not the meeting. ("fim_segundos" before.)
+    limit = meta.get("end_seconds", meta.get("fim_segundos"))
+    limit = limit if isinstance(limit, (int, float)) else None
     if limit and limit < seconds:
         log(f"a usar só os primeiros {round(limit / 60)} min: a chamada acabou aí")
         seconds = limit
@@ -1899,14 +1936,14 @@ def process(folder, title_hint=None, with_summary=True):
     recognized = match_voices(voices)
     if recognized:
         log("vozes reconhecidas: " + ", ".join(sorted(recognized.values())))
-    mine = utterances([(s, e, t, "Eu") for s, e, t in mine])
+    mine = utterances([(s, e, t, ME) for s, e, t in mine])
     others, labels = label_speakers(others, turns, recognized)
     others = utterances(others)
-    speakers = sorted({who for *_, who in others if who.startswith("Pessoa ")})
+    speakers = sorted({who for *_, who in others if SPEAKER_LABEL.fullmatch(who)})
     transcript = merge(drop_echo(mine, others), others)
     present = {who for *_, who in others}
-    # label -> voice, kept per meeting so a "Pessoa N" can be named (and learned) later
-    speaker_voices = {label: {"vector": voices[spk], "source": "voz" if spk in recognized else "desconhecido"}
+    # label -> voice, kept per meeting so a "Speaker N" can be named (and learned) later
+    speaker_voices = {label: {"vector": voices[spk], "source": "voice" if spk in recognized else "unknown"}
                       for spk, label in labels.items() if spk in voices and label in present}
 
     title_hint = title_hint or meta.get("title")
@@ -1914,12 +1951,12 @@ def process(folder, title_hint=None, with_summary=True):
     attendees = [g["nome"] for g in guests]
     # A 1:1: one invitee, one voice nobody knows yet. That voice is the invitee
     # (shown as "calendário" until confirmed, so a wrong guess is one click away).
-    unknown = [l for l, v in speaker_voices.items() if v["source"] == "desconhecido"]
-    if len(guests) == 1 and len(unknown) == 1 and len(present - {"Outros"}) == 1:
+    unknown = [l for l, v in speaker_voices.items() if v["source"] == "unknown"]
+    if len(guests) == 1 and len(unknown) == 1 and len(present - {OTHERS}) == 1:
         name = guests[0]["nome"]
         others = [(s, e, t, name if who == unknown[0] else who) for s, e, t, who in others]
         transcript = merge(drop_echo(mine, others), others)
-        speaker_voices = {name: dict(speaker_voices[unknown[0]], source="calendario")}
+        speaker_voices = {name: dict(speaker_voices[unknown[0]], source="calendar")}
         speakers = []
         log(f"1:1 com {name}: a outra voz deve ser de {name} (por confirmar)")
 
@@ -1932,11 +1969,11 @@ def process(folder, title_hint=None, with_summary=True):
     if with_summary and transcript:
         log("a resumir com o Claude…")
         summary = summarize(transcript, title_hint, when, speakers, attendees)
-        inferred = (summary or {}).get("falantes")
+        inferred = (summary or {}).get("speakers")
         transcript = apply_speaker_names(transcript, inferred)
         speaker_voices = rename_voices(speaker_voices, inferred)
 
-    stem = f"{when:%Y-%m-%d-%H%M}-" + slugify((summary or {}).get("titulo") or title_hint or "reuniao")
+    stem = f"{when:%Y-%m-%d-%H%M}-" + slugify((summary or {}).get("title") or title_hint or "meeting")
     AUDIO.mkdir(parents=True, exist_ok=True)
     audio_path = AUDIO / f"{stem}.m4a"
     log("a comprimir o áudio…")
@@ -1978,22 +2015,354 @@ def refresh(note_path):
     note_path = Path(note_path).resolve()
     text = note_path.read_text()
     fm = frontmatter(text)
-    when = dt.datetime.strptime(fm["data"], "%Y-%m-%d %H:%M")
-    transcript = text.partition("## Transcrição\n\n")[2].strip()
-    if not transcript or transcript.startswith("_(sem fala"):
+    when = dt.datetime.strptime(fm["date"], "%Y-%m-%d %H:%M")
+    transcript = text.partition(TRANSCRIPT + "\n\n")[2].strip()
+    if not transcript or transcript == NO_SPEECH:
         sys.exit("esta nota não tem transcrição")
-    speakers = sorted(set(re.findall(r"\] (Pessoa \d+):\*\*", transcript)))
+    speakers = sorted(set(re.findall(rf"\] ({SPEAKER} \d+):\*\*", transcript)))
     log("a resumir com o Claude…")
     summary = summarize(transcript, None, when, speakers, [g["nome"] for g in note_guests(fm)], note_path.stem)
     if not summary:
         sys.exit("o resumo falhou; a nota ficou como estava")
-    transcript = apply_speaker_names(transcript, summary.get("falantes"))
+    transcript = apply_speaker_names(transcript, summary.get("speakers"))
     voices_file = SPEAKERS / f"{note_path.stem}.json"
     if voices_file.exists():
-        save_json(voices_file, rename_voices(load_json(voices_file, {}), summary.get("falantes")))
-    title, _ = file_note(when, int(fm.get("duracao_min") or 0), summary, transcript, fm.get("titulo"),
+        save_json(voices_file, rename_voices(load_json(voices_file, {}), summary.get("speakers")))
+    title, _ = file_note(when, int(fm.get("duration_min") or 0), summary, transcript, fm.get("title"),
                          note_path.stem, fm.get("audio", ""))
     print(f"\n✓ {title}\n  {note_path}")
+
+
+# ---------------------------------------------------------------- export
+#
+# The whole second brain in one .zip, for keeping a copy elsewhere or moving to another
+# Mac: notes, people, teams, commitments, decisions, documents, audio, and ata's own
+# data (voice prints, briefings, updates, pending recordings, what you answered in
+# "Para rever"). Unzipped, it's the same folder: point ATA_BRAIN at it.
+
+BACKUPS = HOME / ".local/share/ata/backups"
+STORED_EXT = {".m4a", ".wav", ".mp3", ".zip", ".gz", ".png", ".jpg", ".jpeg", ".pdf", ".docx"}  # already compressed
+
+
+def export_brain(out_dir=None, audio=True, trash=True, quiet=False):
+    """Write <out_dir>/ata-export-<when>.zip with everything in the second brain
+    (under a "second-brain/" folder). Returns the zip's path."""
+    import zipfile
+    if not BRAIN.is_dir():
+        sys.exit(f"não há second brain em {BRAIN}")
+    out_dir = Path(out_dir or Path.cwd()).expanduser().resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / f"ata-export-{dt.datetime.now():%Y-%m-%d-%H%M%S}.zip"
+    partial = target.with_suffix(".zip.partial")
+    skip_dirs = set()
+    if not audio:
+        skip_dirs |= {AUDIO.resolve(), RECORDINGS.resolve(), (BRAIN / "reunioes" / "audio").resolve()}
+    if not trash:
+        skip_dirs |= {TRASH.resolve(), (STATE / "lixo").resolve()}
+    files, total = [], 0
+    for root, dirs, names in os.walk(BRAIN):
+        root = Path(root)
+        dirs[:] = sorted(d for d in dirs if (root / d).resolve() not in skip_dirs and (root / d).resolve() != out_dir)
+        for name in sorted(names):
+            f = root / name
+            if name in (".DS_Store", "migrate.lock") or f.is_symlink() or not f.is_file():
+                continue
+            files.append(f)
+            total += f.stat().st_size
+    if not quiet:
+        log(f"a exportar {len(files)} ficheiros ({total / 1e6:.0f} MB)…")
+    with zipfile.ZipFile(partial, "w", allowZip64=True) as z:
+        for f in files:
+            kind = zipfile.ZIP_STORED if f.suffix.lower() in STORED_EXT else zipfile.ZIP_DEFLATED
+            z.write(f, "second-brain/" + f.relative_to(BRAIN).as_posix(), compress_type=kind)
+    with zipfile.ZipFile(partial) as z:  # check it reads back before calling it done
+        bad = z.testzip()
+        if bad or len(z.namelist()) != len(files):
+            partial.unlink(missing_ok=True)
+            sys.exit(f"a exportação ficou incompleta ({bad or 'faltam ficheiros'}); nada foi alterado")
+    partial.replace(target)
+    return target
+
+
+# ---------------------------------------------------------------- migration
+#
+# Second brains written before schema 2 named everything in Portuguese (reunioes/,
+# pessoas/, compromissos.md, "## Notas", "Pessoa 2"…). `ata migrate` converts one in
+# place, after saving a full export to ~/.local/share/ata/backups/; every command runs
+# it by itself the first time it meets an old brain. Only the structure changes: what
+# meetings, notes and commitments say stays word for word. Each step can run again
+# (a migration cut short resumes where it stopped), and .ata/brain.json is written last.
+
+V1_PATHS = [  # (old, new), relative to the brain, in order
+    ("reunioes", "meetings"),
+    ("pessoas", "people"),
+    ("people/anexos", "people/attachments"),
+    ("times", "teams"),
+    ("compromissos.md", "commitments.md"),
+    ("decisoes.md", "decisions.md"),
+    (".ata/lixo", ".ata/trash"),
+    (".ata/trash/pessoas", ".ata/trash/people"),
+    (".ata/atualizacoes", ".ata/updates"),
+    (".ata/mencionadas.json", ".ata/mentions.json"),
+    (".ata/pessoas-ignoradas.json", ".ata/ignored-people.json"),
+    (".ata/pessoas-distintas.json", ".ata/distinct-people.json"),
+    (".ata/rever-ignorado.json", ".ata/review-dismissed.json"),
+    (".ata/sugestoes-feitos.json", ".ata/done-suggestions.json"),
+]
+V1_MARKERS = ["reunioes", "pessoas", "times", "compromissos.md", "decisoes.md", ".ata/lixo",
+              ".ata/atualizacoes", ".ata/mencionadas.json", ".ata/rever-ignorado.json"]
+V1_KEYS = {"data": "date", "duracao_min": "duration_min", "titulo": "title", "tipo": "type",
+           "participantes": "participants", "convidados": "invitees", "times": "teams",
+           "nome": "name", "papel": "role", "ultima_reuniao": "last_meeting", "membros": "members",
+           "de": "from", "ate": "to", "formato": "format", "para": "audience", "gerado": "generated",
+           "notas": "notes"}
+V1_TYPES = {"equipa": "team", "cliente": "client", "entrevista": "interview", "outra": "other"}
+# Section headings ata itself writes, per kind of file. Briefings and updates are left
+# alone: their headings ("## Decisões") are Claude's text, in the meeting's language.
+V1_MEETING_SECTIONS = {"## Resumo": SECTIONS["summary"], "## Decisões": SECTIONS["decisions"],
+                       "## Ações": SECTIONS["actions"], "## Tópicos": SECTIONS["topics"],
+                       "## Transcrição": TRANSCRIPT}
+V1_PAGE_SECTIONS = {"## Notas": NOTES, "## Linha do tempo": TIMELINE}
+V1_SOURCES = {"voz": "voice", "desconhecido": "unknown", "claude": "guessed", "calendario": "calendar",
+              "confirmado": "confirmed", "sem-voz": "no-voice"}
+V1_REVIEW = {"vozes:": "voices:", "feito:": "done:", "manter:": "keep:", "time:": "team:", "reuniao:": "meeting:"}
+V1_TEXT = [  # whole lines ata wrote itself (headers, placeholders)
+    ("# Compromissos", "# Commitments"),
+    ("# Decisões", "# Decisions"),
+    ("<!-- Escreve aqui à vontade: o ata só acrescenta linhas aqui quando confirmas em Perguntar. -->",
+     "<!-- Yours to write: ata only adds a dated line here when you confirm one proposed in Ask. -->"),
+    ("<!-- Escreve aqui à vontade: o ata nunca altera esta secção. -->",
+     "<!-- Yours to write: ata only adds a dated line here when you confirm one proposed in Ask. -->"),
+    ("<!-- O ata acrescenta uma entrada por reunião em que esta pessoa aparece, a mais recente primeiro. -->",
+     "<!-- ata adds an entry for each meeting this person is in, newest first. -->"),
+    ("<!-- O ata acrescenta aqui as decisões de cada reunião, a mais recente primeiro. -->",
+     "<!-- ata adds each meeting's decisions here, newest first. -->"),
+    ("<!-- Missão, objetivos do trimestre, rituais, o que está em jogo. O ata não mexe aqui. -->",
+     "<!-- Mission, the quarter's goals, rituals, what's at stake. ata doesn't touch this. -->"),
+    ("- Participou na reunião.", f"- {ATTENDED}"),
+    ("_(sem fala detetada)_", NO_SPEECH),
+]
+V1_COMMITMENTS_COMMENT = ("<!-- O ata acrescenta aqui o que ficou combinado em cada reunião.\n"
+                          "     Marca [x] quando estiver feito; podes editar ou apagar linhas à vontade. -->")
+
+
+def brain_schema():
+    """The brain's format: 2 when it says so, 1 when it has older files, 0 when empty."""
+    info = load_json(BRAIN_INFO, {})
+    if isinstance(info, dict) and isinstance(info.get("schema"), int):
+        return info["schema"]
+    return 1 if any((BRAIN / m).exists() for m in V1_MARKERS) else 0
+
+
+def v1_links(text):
+    return text.replace("[[reunioes/", "[[meetings/").replace("[[pessoas/", "[[people/")
+
+
+def v1_who(text):
+    """'**Eu**:' / '**Pessoa 2**:' at the start of a commitment or action item."""
+    text = re.sub(r"(?m)^(- (?:\[[ xX]\] )?\*\*)Eu(\*\*:)", rf"\g<1>{ME}\g<2>", text)
+    return re.sub(r"(?m)^(- (?:\[[ xX]\] )?\*\*)Pessoa (\d+)(\*\*:)", rf"\g<1>{SPEAKER} \g<2>\g<3>", text)
+
+
+def v1_frontmatter(text):
+    m = re.match(r"---\n(.*?)\n---\n", text, re.S)
+    if not m:
+        return text
+    lines = []
+    for line in m.group(1).splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key.strip() in V1_KEYS:
+            key = V1_KEYS[key.strip()]
+            if key == "type" and value.strip().strip('"') in V1_TYPES:
+                value = " " + json.dumps(V1_TYPES[value.strip().strip('"')])
+            if key == "participants":
+                value = re.sub(r'"Pessoa (\d+)"', rf'"{SPEAKER} \1"', value).replace('"Outros"', f'"{OTHERS}"')
+            line = key + ":" + value
+        lines.append(line)
+    return "---\n" + "\n".join(lines) + "\n---\n" + text[m.end():]
+
+
+def v1_lines(text, sections=None):
+    out = []
+    for line in text.split("\n"):
+        stripped = line.rstrip()
+        for old, new in V1_TEXT:
+            if stripped == old:
+                line = new
+        if sections and stripped in sections:
+            line = sections[stripped]
+        out.append(line)
+    return "\n".join(out)
+
+
+def v1_commitment_line(line):
+    line = v1_links(line)
+    line = re.sub(r" · até (\d{4}-\d{2}-\d{2})", rf"{DUE}\1", line)
+    return v1_who(line)
+
+
+def v1_meeting(text):
+    text = v1_lines(v1_frontmatter(v1_links(text)), V1_MEETING_SECTIONS)
+    head, sep, transcript = text.partition(TRANSCRIPT)
+    head = re.sub(r"(?m)^(- \*\*.*) \(até (\d{4}-\d{2}-\d{2})\)$", r"\1 (due \2)", v1_who(head))
+    transcript = re.sub(r"(?m)^(\*\*\[\d+:\d+:\d+\] )Eu:\*\*", rf"\g<1>{ME}:**", transcript)
+    transcript = re.sub(r"(?m)^(\*\*\[\d+:\d+:\d+\] )Pessoa (\d+):\*\*", rf"\g<1>{SPEAKER} \2:**", transcript)
+    transcript = re.sub(r"(?m)^(\*\*\[\d+:\d+:\d+\] )Outros:\*\*", rf"\g<1>{OTHERS}:**", transcript)
+    return head + sep + transcript
+
+
+def v1_page(text):  # people and teams
+    text = v1_lines(v1_frontmatter(v1_links(text)), V1_PAGE_SECTIONS)
+    return text.replace("\n\n(da página “", "\n\n(from the page “")
+
+
+def v1_generated(text):  # briefings and updates: Claude's text, only links and frontmatter change
+    return v1_frontmatter(v1_links(text))
+
+
+def v1_commitments(text):
+    text = text.replace(V1_COMMITMENTS_COMMENT, COMMITMENTS_HEADER.split("\n", 2)[2].rstrip("\n"))
+    lines = []
+    for line in v1_lines(text).split("\n"):
+        if line.startswith("- ["):
+            line = v1_commitment_line(line)
+        elif line.strip().startswith("✔ feito "):
+            line = line.replace("✔ feito ", DONE_MARK, 1)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def move_path(src, dst):
+    """Rename src to dst; when both exist (a migration cut short), move what's missing."""
+    if not src.exists() and not src.is_symlink():
+        return
+    if not dst.exists():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        src.rename(dst)
+        return
+    if src.is_dir() and dst.is_dir():
+        for child in list(src.iterdir()):
+            move_path(child, dst / child.name)
+        if not any(src.iterdir()):
+            src.rmdir()
+        return
+    if src.read_bytes() == dst.read_bytes():
+        src.unlink()
+        return
+    sys.exit(f"migração: {src} e {dst} existem os dois e são diferentes; resolve à mão e corre `ata migrate` de novo")
+
+
+def rewrite(path, change):
+    if path.is_file():
+        old = path.read_text()
+        new = change(old)
+        if new != old:
+            path.write_text(new)
+
+
+def migrate_v1():
+    """Convert a schema-1 brain (Portuguese names) to schema 2, in place."""
+    import hashlib
+    line_id = lambda line: hashlib.sha1(line.encode()).hexdigest()[:12]
+    # ids of commitments ("Para rever" remembers them by a hash of their line) before the lines change
+    old_c = next((BRAIN / n for n in ("compromissos.md", "commitments.md") if (BRAIN / n).exists()), None)
+    ids = {}
+    if old_c:
+        for line in old_c.read_text().splitlines():
+            if line.startswith("- ["):
+                ids[line_id(line)] = line_id(v1_commitment_line(line))
+
+    for old, new in V1_PATHS:
+        move_path(BRAIN / old, BRAIN / new)
+    for f in sorted(BRIEFINGS.glob("time-*.md")) if BRIEFINGS.exists() else []:
+        move_path(f, f.with_name("team-" + f.name[5:]))
+
+    for f in MEETINGS.glob("*.md"):
+        rewrite(f, v1_meeting)
+    for folder, change in ((PEOPLE, v1_page), (TEAMS, v1_page), (BRIEFINGS, v1_generated), (UPDATES, v1_generated)):
+        for f in folder.glob("*.md") if folder.exists() else []:
+            rewrite(f, change)
+    rewrite(COMMITMENTS, v1_commitments)
+    rewrite(DECISIONS, lambda t: v1_lines(v1_links(t.replace(
+        "<!-- O ata acrescenta aqui as decisões de cada reunião, a mais recente primeiro. -->",
+        DECISIONS_HEADER.split("\n", 2)[2].rstrip("\n")))))
+    rewrite(BRAIN / ".gitignore", lambda t: t.replace("reunioes/audio", "meetings/audio"))
+
+    # ata's own data
+    for f in SPEAKERS.glob("*.json") if SPEAKERS.exists() else []:
+        voices = load_json(f, None)
+        if isinstance(voices, dict):
+            out = {}
+            for label, v in voices.items():
+                label = re.sub(r"^Pessoa (\d+)$", rf"{SPEAKER} \1", label)
+                label = {"Eu": ME, "Outros": OTHERS}.get(label, label)
+                if isinstance(v, dict) and v.get("source") in V1_SOURCES:
+                    v = dict(v, source=V1_SOURCES[v["source"]])
+                out[label] = v
+            save_json(f, out)
+    mentions = load_json(MENTIONS, None)
+    if isinstance(mentions, dict):
+        save_json(MENTIONS, {name: [{"stem": e.get("stem"), "title": e.get("title", e.get("titulo", "")),
+                                     "date": e.get("date", e.get("data", "")), "notes": e.get("notes", e.get("notas", []))}
+                                    for e in entries if isinstance(e, dict)]
+                             for name, entries in mentions.items()})
+    suggestions = load_json(DONE_SUGGESTIONS, None)
+    if isinstance(suggestions, list):
+        save_json(DONE_SUGGESTIONS, [{"line": v1_commitment_line(s.get("line", s.get("linha", ""))), "stem": s.get("stem"),
+                                      "evidence": s.get("evidence", s.get("evidencia", ""))}
+                                     for s in suggestions if isinstance(s, dict)])
+    dismissed_file = STATE / "review-dismissed.json"
+    dismissed = load_json(dismissed_file, None)
+    if isinstance(dismissed, list):
+        out = []
+        for key in dismissed:
+            for old, new in V1_REVIEW.items():
+                if str(key).startswith(old):
+                    key = new + str(key)[len(old):]
+            if str(key).startswith("done:"):
+                key = "done:" + ids.get(key[5:], key[5:])
+            out.append(key)
+        save_json(dismissed_file, sorted(set(out)))
+    for meta_file in RECORDINGS.glob("*/meta.json") if RECORDINGS.exists() else []:
+        meta = load_json(meta_file, None)
+        if isinstance(meta, dict) and "fim_segundos" in meta:
+            meta["end_seconds"] = meta.pop("fim_segundos")
+            save_json(meta_file, meta)
+
+    # the guide for Claude Code in the brain folder: the old one described the old names
+    guide, template = BRAIN / "CLAUDE.md", REPO / "templates/second-brain-CLAUDE.md"
+    if template.exists() and (not guide.exists() or "reunioes/" in guide.read_text()):
+        if guide.exists():
+            TRASH.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(guide, TRASH / "CLAUDE.v1.md")
+        shutil.copy2(template, guide)
+
+
+def ensure_brain(backup=True):
+    """Make sure the second brain is in the current format, migrating an old one (after a
+    full export) the first time. Safe to call from several processes at once."""
+    if BRAIN_INFO.exists() and brain_schema() >= SCHEMA:
+        if brain_schema() > SCHEMA:
+            sys.exit(f"{BRAIN} foi escrito por uma versão mais nova do ata; atualiza o ata")
+        return
+    import fcntl
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "migrate.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # another process may be migrating: wait for it
+        schema = brain_schema()
+        if schema >= SCHEMA:
+            return
+        info = {"schema": SCHEMA}
+        if schema == 1:
+            log(f"a converter o second brain para o formato novo (nomes em inglês): {BRAIN}")
+            if backup:
+                zip_path = export_brain(BACKUPS)
+                log(f"cópia completa antes da conversão: {zip_path}")
+                info["backup"] = str(zip_path)
+            migrate_v1()
+            info["migrated"] = {"from": 1, "at": f"{dt.datetime.now():%Y-%m-%d %H:%M}"}
+        save_json(BRAIN_INFO, info)
+    (STATE / "migrate.lock").unlink(missing_ok=True)
 
 
 def main():
@@ -2003,6 +2372,19 @@ def main():
     if args[:1] in (["-h"], ["--help"]):
         print(__doc__)
         return
+    if args[:1] == ["export"]:
+        opt = lambda k: args[args.index(k) + 1] if k in args and args.index(k) + 1 < len(args) else ""
+        print(f"✓ {export_brain(opt('--out') or None, '--no-audio' not in args, '--no-trash' not in args)}")
+        return
+    if args[:1] == ["migrate"]:
+        if brain_schema() >= SCHEMA:
+            print(f"✓ {BRAIN} já está no formato atual")
+            return
+        ensure_brain(backup="--no-backup" not in args)
+        print(f"✓ {BRAIN} convertido" + (f"; cópia em {load_json(BRAIN_INFO, {}).get('backup')}"
+                                         if load_json(BRAIN_INFO, {}).get("backup") else ""))
+        return
+    ensure_brain()
     MEETINGS.mkdir(parents=True, exist_ok=True)
 
     # Commands that only read and write the second brain.
@@ -2010,7 +2392,7 @@ def main():
         if len(args) == 3 and args[1] == "--time":
             team = find_team(args[2])
             if team is None:
-                sys.exit(f"não conheço nenhum time chamado {args[2]} (ver times/)")
+                sys.exit(f"não conheço nenhum time chamado {args[2]} (ver teams/)")
             print(team_briefing(team))
             return
         if len(args) != 2:
@@ -2033,7 +2415,7 @@ def main():
             sys.exit('usage: ata anexar "Nome" <ficheiro>...')
         person = find_person(args[1], people())
         if person is None:
-            sys.exit(f"não conheço ninguém chamado {args[1]} (ver pessoas/)")
+            sys.exit(f"não conheço ninguém chamado {args[1]} (ver people/)")
         for f in args[2:]:
             try:
                 saved, chars = attach(person, Path(f).name, Path(f).expanduser().read_bytes())
@@ -2050,7 +2432,7 @@ def main():
         return
     if args[:1] == ["name"]:  # several voices at once: one re-summary at the end
         if len(args) < 4 or len(args) % 2:
-            sys.exit('usage: ata name <note.md> "Pessoa 2" "Nome" ["Pessoa 3" "Nome"]...')
+            sys.exit('usage: ata name <note.md> "Speaker 2" "Name" ["Speaker 3" "Name"]...')
         pairs = list(zip(args[2::2], args[3::2]))
         changed = False
         for label, name in pairs:
@@ -2070,7 +2452,7 @@ def main():
         known = people()
         src, dst = find_person(args[1], known), find_person(args[2], known)
         if src is None or dst is None:
-            sys.exit(f"não conheço {args[1] if src is None else args[2]} (ver pessoas/)")
+            sys.exit(f"não conheço {args[1] if src is None else args[2]} (ver people/)")
         print(f"✓ {src['nome']} → {merge_people(src, dst)}")
         return
     if args[:1] == ["apagar"]:

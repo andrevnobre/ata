@@ -45,9 +45,9 @@ ln -sf "$HERE/bin/ata" "$HOME/.local/bin/ata"
 [[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || echo "add ~/.local/bin to your PATH to use 'ata' in a terminal"
 
 step "Setting up the second brain at $BRAIN"
-mkdir -p "$BRAIN/reunioes/audio" "$BRAIN/pessoas"
+mkdir -p "$BRAIN/meetings/audio" "$BRAIN/people"
 [[ -f "$BRAIN/CLAUDE.md" ]] || cp "$HERE/templates/second-brain-CLAUDE.md" "$BRAIN/CLAUDE.md"
-[[ -f "$BRAIN/.gitignore" ]] || printf ".ata/\nreunioes/audio/\n.DS_Store\n" > "$BRAIN/.gitignore"
+[[ -f "$BRAIN/.gitignore" ]] || printf ".ata/\nmeetings/audio/\n.DS_Store\n" > "$BRAIN/.gitignore"
 
 command -v claude >/dev/null || echo "note: Claude Code (claude) not found; notes will have the transcript but no summary. https://claude.com/claude-code"
 

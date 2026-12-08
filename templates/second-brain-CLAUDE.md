@@ -1,50 +1,59 @@
 # Second brain
 
-Arquivo pessoal de conhecimento. Abre o Claude Code nesta pasta (`cd ~/second-brain && claude`)
-para fazer perguntas sobre o conteúdo.
+A personal knowledge base of meetings, people and teams. Open Claude Code in this folder
+(`cd ~/second-brain && claude`) to ask about it.
 
-## Estrutura
+The structure (folders, frontmatter keys, section headings) is in English. The content is in
+the language each meeting was held in, so notes may be in different languages: answer in the
+language of the question, quoting the notes as they are.
 
-- `reunioes/AAAA-MM-DD-HHMM-slug.md`: uma nota por reunião, gerada pelo `ata` (https://github.com/andrevnobre/ata).
-  - Frontmatter: `data`, `duracao_min`, `titulo`, `tipo` (1:1, equipa, cliente, entrevista, outra),
-    `participantes`, `tags`, `audio`.
-  - Secções: Resumo, Decisões, Ações (retrato do que se combinou), Tópicos, Transcrição.
-  - Na transcrição, "Eu" é o dono das notas. Os outros participantes aparecem pelo nome quando
-    a voz foi reconhecida ou foi possível deduzi-lo da conversa, ou como "Pessoa 1", "Pessoa 2"… (vozes separadas
-    automaticamente; pode haver trocas pontuais). "Outros" = não foi possível separar.
-    É reconhecimento automático de fala, por isso pode haver erros em nomes próprios e termos técnicos.
-- `pessoas/<nome>.md`: uma página por pessoa. Frontmatter `nome`, `papel`, `aliases`
-  (outras grafias do nome), `email` (liga aos convites do calendário), `ultima_reuniao`. A secção "Notas" é escrita à mão (o `ata` só lhe
-  acrescenta linhas datadas quando o utilizador confirma no Perguntar); a "Linha do tempo" tem uma entrada por reunião (a mais recente primeiro) com o que
-  vale a pena lembrar sobre a pessoa.
-- `pessoas/anexos/<nome>/`: documentos sobre a pessoa (notas antigas de 1:1, avaliações, planos
-  de carreira), muitas vezes de antes do `ata`. Dos .docx/.pdf/.rtf há um `<ficheiro>.txt` ao
-  lado com o texto: lê esse. Adicionam-se na janela ou com `ata anexar "Nome" <ficheiro>`.
-- `times/<nome>.md`: um time. Frontmatter `nome`, `membros` (nomes como em `pessoas/`), `aliases`,
-  `jira` (chaves de projeto), `confluence` (espaços), `slack` (canais); secção "Notas" à mão. Uma
-  reunião é do time se o título o nomeia ou se os membros são a maioria dos participantes, a não ser
-  que a nota tenha `times: [...]` no frontmatter (escolhido à mão; `[]` = nenhum time).
-- `compromissos.md`: checklist de quem se comprometeu com o quê, com prazo e ligação à reunião.
-  As linhas indentadas por baixo de um item são a descrição dele (e "📅 …" diz que está no calendário).
-  É aqui que se marca `[x]` quando algo fica feito (a fonte de verdade, não as notas).
-- `decisoes.md`: decisões por reunião, a mais recente primeiro.
-- `reunioes/audio/`: o áudio comprimido (m4a) de cada reunião. Não está no git.
-- `.ata/`: dados internos do `ata` (gravações em processamento, impressões de voz, briefings
-  gerados em `.ata/briefings/<pessoa>.md`). Não editar à mão.
+## Structure
 
-Todas as entradas automáticas ligam à reunião de origem com `[[reunioes/<ficheiro>|…]]`.
-`ata refresh reunioes/<nota>.md` volta a resumir uma nota e atualiza pessoas, compromissos e
-decisões dessa reunião sem duplicar (útil depois de corrigir nomes na transcrição).
+- `meetings/YYYY-MM-DD-HHMM-slug.md`: one note per meeting, written by `ata` (https://github.com/andrevnobre/ata).
+  - Frontmatter: `date`, `duration_min`, `title`, `type` (`1:1`, `team`, `client`, `interview`,
+    `other`), `participants`, `tags`, `audio`, `invitees` (from the calendar, `Name <email>`), and
+    `teams` when the meeting was linked to teams by hand.
+  - Sections: Summary, Decisions, Action items (a snapshot of what was agreed), Topics, Transcript.
+  - In the transcript, "Me" is the owner of these notes. The other participants appear by name
+    when their voice was recognized or the conversation made it clear, or as "Speaker 1",
+    "Speaker 2"… (voices told apart automatically; they can be mixed up now and then).
+    "Others" = the voices couldn't be told apart. It's automatic speech recognition, so names
+    and technical terms may be wrong.
+- `people/<name>.md`: one page per person. Frontmatter `name`, `role`, `aliases` (other
+  spellings of the name), `email` (matches calendar invites), `last_meeting`. The "Notes" section
+  is written by hand (`ata` only appends dated lines when the user confirms one in the window's
+  Ask page); the "Timeline" has one entry per meeting (newest first) with what's worth
+  remembering about the person.
+- `people/attachments/<name>/`: documents about the person (old 1:1 notes, reviews, career
+  plans), often from before `ata`. For .docx/.pdf/.rtf there's a `<file>.txt` next to it with the
+  text: read that one. Added in the window or with `ata anexar "Name" <file>`.
+- `teams/<name>.md`: a team. Frontmatter `name`, `members` (names as in `people/`), `aliases`,
+  `jira` (project keys), `confluence` (spaces), `slack` (channels); a "Notes" section by hand. A
+  meeting belongs to the team if its title names it or if the members are most of its
+  participants, unless the note has `teams: [...]` in its frontmatter (chosen by hand; `[]` = none).
+- `commitments.md`: checklist of who committed to what, with a deadline (`· due YYYY-MM-DD`)
+  and a link to the meeting. Indented lines under an item are its description ("📅 …" means it's
+  in the calendar, "✔ done YYYY-MM-DD" when it was ticked). This is where `[x]` is ticked when
+  something gets done (the source of truth, not the meeting notes).
+- `decisions.md`: decisions per meeting, newest first.
+- `meetings/audio/`: each meeting's compressed audio (m4a). Not in git.
+- `.ata/`: `ata`'s own data (recordings being processed, voice prints, briefings in
+  `.ata/briefings/<person>.md`, updates in `.ata/updates/`). Don't edit by hand.
 
-## Como responder
+Every automatic entry links back to its meeting with `[[meetings/<file>|…]]`.
+`ata refresh meetings/<note>.md` summarizes a note again and updates that meeting's people,
+commitments and decisions without duplicating them (useful after fixing names in the transcript).
 
-- Cita sempre a nota de origem (caminho + data) e, quando relevante, o timestamp da transcrição.
-- Para "o que ficou por fazer", usa `compromissos.md` (`- [ ]`).
-- Para perguntas sobre uma pessoa, começa por `pessoas/<nome>.md` e segue as ligações para as reuniões; vê também `pessoas/anexos/<nome>/`.
-- Para preparar uma 1:1 com alguém (ou corre `ata briefing "Nome"`): notas e linha do tempo da pessoa, compromissos abertos dela e
-  do dono das notas para com ela, e temas que ficaram pendentes da última conversa.
-- Se o utilizador corrigir algo:
-  - um nome mal transcrito: edita a nota e, se for uma pessoa, acrescenta a grafia errada a `aliases`;
-  - um compromisso concluído: marca `[x]` em `compromissos.md`;
-  - uma "Pessoa N" identificada: corre `ata name reunioes/<nota>.md "Pessoa N" "Nome"` (troca o nome,
-    guarda a voz para as próximas reuniões e volta a resumir). Também se faz na janela do Ata.
+## How to answer
+
+- Always cite the source note (path + date) and, when relevant, the transcript timestamp.
+- For "what's still to do", use `commitments.md` (`- [ ]`).
+- For questions about a person, start at `people/<name>.md` and follow the links to the
+  meetings; also look in `people/attachments/<name>/`.
+- To prepare a 1:1 with someone (or run `ata briefing "Name"`): the person's notes and timeline,
+  their open commitments and the owner's commitments to them, and topics left open last time.
+- If the user corrects something:
+  - a misheard name: edit the note and, if it's a person, add the wrong spelling to `aliases`;
+  - a commitment that's done: tick `[x]` in `commitments.md`;
+  - a "Speaker N" identified: run `ata name meetings/<note>.md "Speaker N" "Name"` (renames it,
+    keeps the voice for future meetings and summarizes again). Also possible in the Ata window.
