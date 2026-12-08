@@ -140,11 +140,7 @@ out the room noise that came after.
 
 ## Install
 
-**From a release:** download `Ata-<version>.dmg`, drag Ata to Applications, open it, and choose
-**Concluir instalação…** in its menu. That runs `scripts/setup-deps.sh` in Terminal (Homebrew
-packages, ~1 GB of models, the voice separation environment, the `ata` command, `~/second-brain`).
-
-**From source:**
+There are no prebuilt releases yet: install from source.
 
 ```bash
 git clone https://github.com/andrevnobre/ata.git
@@ -164,14 +160,20 @@ and on launch for **Calendars** (optional: used for meeting titles, invitees and
 > Ata.app is signed ad-hoc, so macOS may ask for permissions again after you rebuild it. Set
 > `SIGN_IDENTITY` to a Developer ID when running `macos/scripts/build-app.sh` to avoid that.
 
-### Making a release
+### Building a .dmg
 
 ```bash
 macos/scripts/make-dmg.sh   # → dist/Ata-<version>.dmg with a self-contained Ata.app
 ```
 
-The app inside carries `bin/`, `web/` and the setup script in `Contents/Resources/ata`. For other
-people to open it without Gatekeeper warnings, sign and notarize it (Apple Developer Program):
+The app inside carries `bin/`, `web/` and the setup script in `Contents/Resources/ata`. Whoever
+installs from the .dmg drags Ata to Applications, opens it and chooses **Concluir instalação…**
+in its menu, which runs `scripts/setup-deps.sh` in Terminal (Homebrew packages, ~1 GB of models,
+the voice separation environment, the `ata` command, `~/second-brain`).
+
+Unsigned, macOS blocks the app on other Macs (they have to allow it in System Settings → Privacy &
+Security). To publish a release others can open without that, sign and notarize it (Apple
+Developer Program):
 `SIGN_IDENTITY="Developer ID Application: …" NOTARY_PROFILE=<notarytool profile> macos/scripts/make-dmg.sh`.
 
 ## Usage
