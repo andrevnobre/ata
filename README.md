@@ -269,6 +269,14 @@ security add-generic-password -s ata -a openai -w      # paste the key
 printf 'ATA_LLM_PROVIDER=openai\nATA_LLM_MODEL=gpt-5\n' >> ~/.config/ata/env
 ```
 
+*Perguntar* works with every provider, in two ways. Claude Code reads the folder itself, as an
+agent (Read, Grep, Glob), guided by `AGENTS.md`. The other providers can't open files, so ata
+picks the notes that matter for each question (a keyword ranking over summaries, transcripts,
+people and team pages, decisions and documents, plus the pages of the people the question names
+and the open commitments) and sends them with `AGENTS.md` as the guide; the conversation is
+kept in `.ata/conversations/`. An agent finds more on broad questions ("everything about X this
+year"); for "what did we agree with X" both do well.
+
 The prompts are in English and ask for answers in the language of the notes: each meeting is
 summarized in the language it was held in (kept as `language:` in the note), briefings and
 updates follow the language most of their notes are in. A small local model will do worse on

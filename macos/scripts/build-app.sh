@@ -30,7 +30,7 @@ if [[ "${BUNDLE:-0}" == "1" ]]; then
   # Everything the app runs, inside the bundle (no repo needed on the user's Mac).
   R="$APP/Contents/Resources/ata"
   mkdir -p "$R/bin" "$R/scripts" "$R/macos/.build/out/Products/Release"
-  cp "$REPO"/bin/ata "$REPO"/bin/ata-diarize "$REPO"/bin/ata_server.py "$REPO"/bin/ata_llm.py "$R/bin/"
+  cp "$REPO"/bin/ata "$REPO"/bin/ata-diarize "$REPO"/bin/ata_server.py "$REPO"/bin/ata_llm.py "$REPO"/bin/ata_search.py "$R/bin/"
   cp -R "$REPO/web" "$REPO/templates" "$R/"
   cp "$REPO/scripts/setup-deps.sh" "$R/scripts/"
   cp "$BIN/ata-rec" "$R/macos/.build/out/Products/Release/ata-rec"  # for `ata` in a terminal

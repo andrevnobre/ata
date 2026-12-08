@@ -946,6 +946,11 @@ const views = {
   },
 
   async perguntar() {
+    if (!state.llm) state.llm = await api("llm").catch(() => ({ label: "", agent: false }));
+    const who = state.llm.label || "O assistente";
+    const how = state.llm.agent
+      ? `${who} lê o teu second brain (só leitura) e responde com as fontes.`
+      : `O ata escolhe as notas que importam para cada pergunta e ${who} responde a partir delas, com as fontes${state.llm.local ? " (sem nada sair do Mac)" : ""}.`;
     const turn = (t) => `
       <div class="turn">
         <div class="q">${esc(t.q)}</div>
@@ -956,7 +961,7 @@ const views = {
     const render = () => {
       const started = chat.turns.length > 0, waiting = chat.turns.some((t) => t.a === null);
       app.innerHTML = `<div class="page chat"><div class="header"><div class="titles"><h1>Perguntar</h1>
-          <div class="muted">O Claude lê o teu second brain (só leitura) e responde com as fontes. Podes responder-lhe para continuar a conversa.</div></div>
+          <div class="muted">${esc(how)} Podes responder-lhe para continuar a conversa.${state.llm.problem ? ` <span class="error">${esc(state.llm.problem)}</span>` : ""}</div></div>
           ${started ? `<button class="btn" id="new" ${waiting ? "disabled" : ""}>Nova conversa</button>` : ""}</div>
         <div id="thread">${chat.turns.map(turn).join("")}</div>
         <form id="ask" class="card">
@@ -1340,7 +1345,7 @@ function sourceChip(source) {
   return {
     voice: `<span class="chip ok" title="Reconhecida pela voz">✓ voz conhecida</span>`,
     confirmed: `<span class="chip ok">✓ confirmado</span>`,
-    guessed: `<span class="chip warn" title="Deduzido pelo Claude a partir da conversa">deduzido</span>`,
+    guessed: `<span class="chip warn" title="Deduzido pelo LLM a partir da conversa">deduzido</span>`,
     calendar: `<span class="chip warn" title="1:1 no calendário: a outra voz deve ser do convidado">pelo calendário</span>`,
     unknown: `<span class="chip">por identificar</span>`,
     "no-voice": `<span class="chip" title="Reunião anterior às impressões de voz: o nome fica só nesta reunião">por identificar · sem voz</span>`,

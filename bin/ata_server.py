@@ -706,7 +706,7 @@ def ask(question, session=None):
         raise RuntimeError(ata.llm.problem())
     if ata.llm.has_agent():
         return ask_agent(question, session)
-    raise RuntimeError(f"o Perguntar ainda só funciona com o Claude Code ({ata.llm.label()} não lê ficheiros)")
+    return ask_api(question, session)
 
 
 def ask_agent(question, session=None):
@@ -728,6 +728,37 @@ def ask_agent(question, session=None):
     if out.returncode != 0 or not out.stdout.strip():
         raise RuntimeError(out.stderr.strip()[:300] or "sem resposta")
     return {"answer": out.stdout.strip(), "session": session}
+
+
+# With an API model there's no agent to read the files: ata picks the notes that matter for
+# each question (ata_search) and sends them along, with AGENTS.md as the guide. The
+# conversation is kept in .ata/conversations/<id>.json, so follow-ups have what came before.
+
+CONVERSATIONS_KEEP = 20  # turns sent back to the model
+
+
+def ask_api(question, session=None):
+    import ata_search
+    folder = ata.STATE / "conversations"
+    if session:
+        if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", session):
+            raise ValueError("conversa inválida")
+        history = ata.load_json(folder / f"{session}.json", {}).get("messages", [])
+    else:
+        session, history = str(uuid.uuid4()), []
+    # follow-ups ("and the first one?") are searched with the questions before them
+    earlier = " ".join(m["content"] for m in history if m["role"] == "user")[-1500:]
+    budget = min(80000, ata.llm.CONTEXT * 2) if ata.llm.PROVIDER == "ollama" else 80000
+    notes = ata_search.context(ata, f"{earlier} {question}", budget=budget)
+    guide = ata.GUIDE.read_text() if ata.GUIDE.exists() else ""
+    system = ask_system() + ("\n\nThe guide to the second brain (AGENTS.md):\n\n" + guide if guide else "")
+    turn = (f"Notes from the second brain picked for this question (not all of it; cite their source):"
+            f"\n\n{notes or '(nothing found)'}"
+            f"\n\n---\n\nQuestion: {question}")
+    answer = ata.llm.chat(history[-CONVERSATIONS_KEEP:] + [{"role": "user", "content": turn}], system=system, timeout=900)
+    history += [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
+    ata.save_json(folder / f"{session}.json", {"provider": ata.llm.label(), "messages": history})
+    return {"answer": answer, "session": session}
 
 
 def run_ata(*args):
@@ -807,6 +838,9 @@ class Handler(BaseHTTPRequestHandler):
                     "abertos": sum(1 for c in all_c if not c["done"]),
                     "atrasados": sum(1 for c in all_c if c["overdue"]),
                     "reunioes": ms[:5]}
+        if route == "llm":  # which LLM answers, for the window to say so
+            return {"label": ata.llm.label(), "agent": ata.llm.has_agent(), "local": ata.llm.is_local(),
+                    "problem": ata.llm.problem()}
         if route == "meetings":
             return meetings(with_teams=True)
         if route.startswith("meeting/"):
