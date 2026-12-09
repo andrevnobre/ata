@@ -68,22 +68,22 @@ Plain Markdown, so it works with Obsidian, VS Code, git, or just Claude Code:
 ```
 
 Every automatic entry links back to its meeting, and ata never rewrites the "Notes" section of a
-person's page (it only appends a dated line when you confirm one proposed in *Perguntar*). Add other spellings of a name to `aliases` so future meetings land on the same page.
+person's page (it only appends a dated line when you confirm one proposed in *Ask*). Add other spellings of a name to `aliases` so future meetings land on the same page.
 
 **Who is who.** The calendar invite is the source of truth: invitees (name and email) are kept in
 the meeting note (`invitees`), so when the conversation only says "Inês", the page is
 "Inês Souza", gets her email, and keeps "Inês" as an alias. In a 1:1 the one unknown voice is taken
 to be the invitee (until you confirm). People who were only talked about don't get a page: they wait
-in *Para rever* until you choose to follow them.
+in *To review* until you choose to follow them.
 
-**Para rever.** What ata wasn't sure about becomes a question answered with one click, in one page
+**To review.** What ata wasn't sure about becomes a question answered with one click, in one page
 (and the notification after a meeting says how many there are): two pages that look like the same
-person ("Nico" / "Nicolas"; *Sim, juntar* folds one into the other: meetings, notes, documents,
+person ("Nico" / "Nicolas"; *Yes, merge* folds one into the other: meetings, notes, documents,
 teams, commitments and voice), voices without a name (with the invitees as suggestions; naming
 them also hands over what "Speaker 2" committed to), commitments a later meeting talked about as done,
 late commitments (done, one more week, or drop), people only mentioned, and people or meetings that
 look like they belong to a team. Answers are remembered (`.ata/review-dismissed.json`,
-`.ata/distinct-people.json`, `.ata/ignored-people.json`). `ata juntar` does the merging from
+`.ata/distinct-people.json`, `.ata/ignored-people.json`). `ata merge` does the merging from
 the terminal. On Friday afternoons the menu bar app prepares the week's *State of me* by itself.
 `ata refresh <note>` summarizes a meeting again (say, after you named a "Speaker 2" in the
 transcript) and replaces that meeting's entries instead of duplicating them; commitments you
@@ -94,16 +94,16 @@ lines under the item) or put them in your calendar as a time block: the window w
 straight into any calendar the Mac knows (Google included, if it's in Internet Accounts); a plain
 browser gets an `.ics`. Re-summarizing a meeting keeps edited, ticked and detailed items as they are.
 
-**Teams:** create one in *Times*, add its members and where it works (Jira project keys, Confluence
+**Teams:** create one in *Teams*, add its members and where it works (Jira project keys, Confluence
 spaces, Slack channels). A meeting belongs to a team when its title names it or when the team's
 members are most of the people in it (a 1:1 with a member counts), so nothing needs tagging; you can
-also link or unlink a meeting by hand (on the meeting page, or "Ligar uma reunião" on the team's), which
+also link or unlink a meeting by hand (on the meeting page, or "Link a meeting" on the team's), which
 is kept as `teams: [...]` in the note and survives re-summarizing. The team
-page gathers its meetings, open commitments and decisions; *Ponto de situação* (or
-`ata briefing --time "Checkout"`) has the LLM write where the team stands, reading the team's Jira
+page gathers its meetings, open commitments and decisions; *State of play* (or
+`ata briefing --team "Checkout"`) has the LLM write where the team stands, reading the team's Jira
 projects, Confluence spaces and Slack channels when those are enabled.
 
-**Updates to share:** *Atualização* (or `ata semana`) writes what you did in a period, from its
+**Updates to share:** *Update* (or `ata week`) writes what you did in a period, from its
 meetings, decisions and the commitments ticked in it, plus anything you add yourself. Two formats:
 a [State of me](https://www.atlassian.com/software/confluence/templates/lennys-state-of-me) for your
 manager (blockers and what you need, current priorities, what's on your radar) or a
@@ -113,10 +113,10 @@ commitment in the page stamps the day (`✔ done YYYY-MM-DD` under it), so the u
 done when.
 
 **Bringing your history in:** drop documents on a person's page in the window (or
-`ata anexar "Marta" notas-1on1.docx avaliacao-2025.pdf`): old 1:1 notes, performance reviews,
+`ata attach "Marta" 1on1-notes.docx review-2025.pdf`): old 1:1 notes, performance reviews,
 career plans. md, txt, doc/docx, pdf, rtf, odt and html are read locally with what macOS ships
 (`textutil`, PDFKit); the text goes into that person's briefings (the newest documents first, up to
-~60k characters) and is searchable by "Perguntar". From Google Docs, use File → Download → .docx or .md.
+~60k characters) and is searchable by *Ask*. From Google Docs, use File → Download → .docx or .md.
 
 **Long meetings:** a one-hour meeting is processed in about 5–6 minutes on an M-series Mac (including speaker separation)
 (~1 GB of temporary WAV, a ~25 MB `.m4a` kept). If you switch microphones or headphones mid-call, the
@@ -128,7 +128,7 @@ The menu bar app also notices when another app starts using the microphone (a ca
 offers to record. A recording left running after the call stops by itself: when the call app lets
 go of the microphone, or when nobody on the call has been heard for 10 minutes (after they were
 heard for at least 30 s, so an in-person meeting isn't cut), or at 5 hours, the app warns and stops
-2 minutes later unless you choose *Continuar a gravar*. It notes where the call ended
+2 minutes later unless you choose *Keep recording*. It notes where the call ended
 (`end_seconds` in the recording's `meta.json`), and processing keeps only up to there, leaving
 out the room noise that came after.
 
@@ -170,7 +170,7 @@ macos/scripts/make-dmg.sh   # → dist/Ata-<version>.dmg with a self-contained A
 ```
 
 The app inside carries `bin/`, `web/` and the setup script in `Contents/Resources/ata`. Whoever
-installs from the .dmg drags Ata to Applications, opens it and chooses **Concluir instalação…**
+installs from the .dmg drags Ata to Applications, opens it and chooses **Finish setup…**
 in its menu, which runs `scripts/setup-deps.sh` in Terminal (Homebrew packages, ~1 GB of models,
 the voice separation environment, the `ata` command, `~/second-brain`).
 
@@ -181,20 +181,20 @@ Developer Program):
 
 ## Usage
 
-**Menu bar:** click the waveform icon, choose **Gravar reunião** (⌘R), and later **Parar e processar** (⌘S).
+**Menu bar:** click the waveform icon, choose **Record meeting** (⌘R), and later **Stop and process** (⌘S).
 You get a notification when the note is ready; clicking it opens the meeting in the window.
 
-**Window:** **Abrir o Ata** (⌘O) in the menu, or `ata serve` from a terminal (opens your browser).
+**Window:** **Open Ata** (⌘O) in the menu, or `ata serve` from a terminal (opens your browser).
 It's a local page served on `127.0.0.1` by `bin/ata_server.py` (standard library only) over the
 same Markdown files; every change you make there is written straight back to them.
 
-- *Equipa*: everyone, with open commitments and signals ("sem 1:1 há 30 dias", overdue items).
-- *Pessoa*: timeline of every meeting with them, their commitments and yours to them, your own
-  notes, role, email (matches calendar invites) and other spellings of the name. **Preparar 1:1**
+- *People*: everyone, with open commitments and signals ("no 1:1 for 30 days", overdue items).
+- A person: timeline of every meeting with them, their commitments and yours to them, your own
+  notes, role, email (matches calendar invites) and other spellings of the name. **Prepare 1:1**
   writes a briefing.
-- *Reunião*: summary, transcript with an audio player (click a timestamp to listen), and the voices:
+- A meeting: summary, transcript with an audio player (click a timestamp to listen), and the voices:
   name "Speaker 2" or confirm a name the LLM guessed, and ata learns that voice.
-- *Compromissos*, *Decisões*, search (⌘K) and *Perguntar* (the LLM answers from the second brain, read-only).
+- *Commitments*, *Decisions*, search (⌘K) and *Ask* (the LLM answers from the second brain, read-only).
 
 **URL scheme** (for Raycast, Shortcuts, Stream Deck…):
 
@@ -213,12 +213,12 @@ ata --no-summary                  # transcript only, nothing leaves the Mac
 ata process <recording-folder>    # reprocess a recording
 ata refresh meetings/<note>.md    # summarize a note again and update people/commitments/decisions
 ata name meetings/<note>.md "Speaker 2" "Marta"   # name a voice; recognized from now on
-ata apagar meetings/<note>.md     # delete a meeting and what it left in the second brain (→ .ata/trash/)
+ata delete meetings/<note>.md     # delete a meeting and what it left in the second brain (→ .ata/trash/)
 ata briefing "Marta"              # prepare a 1:1
-ata briefing --time "Checkout"    # where a team stands
-ata semana                        # this week's "State of me", for your manager
-ata semana --formato 5-15 --de 2026-11-23 --ate 2026-12-04 --para "o time"
-ata anexar "Marta" notas.docx     # keep documents about a person as context for briefings
+ata briefing --team "Checkout"    # where a team stands
+ata week                          # this week's "State of me", for your manager
+ata week --format 5-15 --from 2026-11-23 --to 2026-12-04 --for "the team"
+ata attach "Marta" notes.docx     # keep documents about a person as context for briefings
 ata serve                         # open the window in your browser
 ata export --out ~/Downloads      # everything in the second brain as one .zip (--no-audio, --no-trash)
 ata migrate                       # convert a second brain from an older ata (runs by itself once)
@@ -254,12 +254,13 @@ or as environment variables for the CLI.
 | `ATA_LLM_BASE_URL` | (per provider) | The API's address: OpenRouter, Azure, LM Studio, vLLM, a remote Ollama… |
 | `ATA_LLM_API_KEY` | (none) | The API key; better in the Keychain: `security add-generic-password -s ata -a <provider> -w` |
 | `ATA_LLM_CONTEXT` | `32768` | Ollama's context window in tokens (its own default would cut long meetings) |
+| `ATA_UI_LANG` | the Mac's | The app's language: `en`, `pt-PT` or `pt-BR` (meetings keep their own language) |
 
 ## Choosing the LLM
 
 Claude Code is the default because it's the only one that can also read Jira, Confluence, Slack
 and Google Drive (below), through the connectors of your Claude account. Any other provider
-does summaries, briefings, updates and *Perguntar* from the notes alone:
+does summaries, briefings, updates and *Ask* from the notes alone:
 
 ```bash
 # a local model: nothing leaves the Mac (ollama pull qwen3:32b first)
@@ -269,7 +270,7 @@ security add-generic-password -s ata -a openai -w      # paste the key
 printf 'ATA_LLM_PROVIDER=openai\nATA_LLM_MODEL=gpt-5\n' >> ~/.config/ata/env
 ```
 
-*Perguntar* works with every provider, in two ways. Claude Code reads the folder itself, as an
+*Ask* works with every provider, in two ways. Claude Code reads the folder itself, as an
 agent (Read, Grep, Glob), guided by `AGENTS.md`. The other providers can't open files, so ata
 picks the notes that matter for each question (a keyword ranking over summaries, transcripts,
 people and team pages, decisions and documents, plus the pages of the people the question names
@@ -284,7 +285,7 @@ long meetings than a large hosted one; pick one with a context of at least 32k t
 
 ## Jira, Confluence, Slack, Google Drive and a company Claude account
 
-Briefings and *Perguntar* can read Jira and Confluence (Cloud) through
+Briefings and *Ask* can read Jira and Confluence (Cloud) through
 [Atlassian's MCP server](https://developer.atlassian.com/cloud/rovo-mcp/guides/getting-started/):
 what each person delivered or has stuck since the last 1:1, the current state of tickets mentioned
 in meetings, Confluence pages they wrote. Claude only gets Atlassian's **read** tools; it can't
@@ -305,12 +306,12 @@ printf 'ATA_CLAUDE_CONFIG_DIR=~/.claude-work\nATA_ATLASSIAN=1\n' >> ~/.config/at
 
 Slack works the same way, through the Slack connector of that Claude account (claude.ai →
 Settings → Connectors): add `ATA_SLACK=1` to `~/.config/ata/env`. Briefings then get a "No Slack"
-section (requests, blockers, unanswered questions from the last two weeks) and *Perguntar* can
+section (requests, blockers, unanswered questions from the last two weeks) and *Ask* can
 search channels and DMs. Read tools only: ata never lets Claude send, schedule, draft or react.
-*Perguntar* is a conversation (replies resume the same Claude session) and can't edit files: when
+*Ask* is a conversation (replies resume the same Claude session) and can't edit files: when
 something is worth recording, Claude proposes a commitment or a note on a person, shown as an
 editable card with a button, so every write is yours and in the format ata reads.
-Likewise `ATA_GOOGLE=1` lets *Perguntar* open Google Drive / Docs files (say, a doc linked in a
+Likewise `ATA_GOOGLE=1` lets *Ask* open Google Drive / Docs files (say, a doc linked in a
 Slack message), read only.
 
 Fill in each person's email in the window (or `email:` in their page) so their Jira account is

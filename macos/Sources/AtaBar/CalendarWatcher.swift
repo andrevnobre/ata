@@ -110,7 +110,7 @@ final class CalendarWatcher {
         event.endDate = allDay ? start : start.addingTimeInterval(TimeInterval(max(5, minutes) * 60))
         guard let calendar = calendarID.flatMap({ store.calendar(withIdentifier: $0) })
                 ?? store.defaultCalendarForNewEvents else {
-            throw NSError(domain: "ata", code: 1, userInfo: [NSLocalizedDescriptionKey: "sem calendário para escrever"])
+            throw NSError(domain: "ata", code: 1, userInfo: [NSLocalizedDescriptionKey: L("no calendar to write to")])
         }
         event.calendar = calendar
         try store.save(event, span: .thisEvent, commit: true)
@@ -141,7 +141,7 @@ final class CalendarWatcher {
             guard !others.isEmpty else { return nil }
             // recurring events share an identifier: make it unique per occurrence
             let id = "\(event.eventIdentifier ?? event.title ?? "")@\(event.startDate.timeIntervalSince1970)"
-            return CalendarMeeting(id: id, title: event.title ?? "Reunião", start: event.startDate,
+            return CalendarMeeting(id: id, title: event.title ?? L("Meeting"), start: event.startDate,
                                    end: event.endDate, others: others)
         }.sorted { $0.start < $1.start }
     }

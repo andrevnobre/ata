@@ -29,6 +29,8 @@ import tempfile
 import urllib.error
 import urllib.request
 
+from ata_i18n import tr
+
 PROVIDERS = ("claude-code", "anthropic", "openai", "ollama")
 PROVIDER = (os.environ.get("ATA_LLM_PROVIDER") or "claude-code").strip().lower()
 MODEL = (os.environ.get("ATA_LLM_MODEL") or "").strip()
@@ -73,14 +75,14 @@ def has_agent():
 def problem():
     """Why the LLM can't be used right now, or "" when it can."""
     if PROVIDER not in PROVIDERS:
-        return f"ATA_LLM_PROVIDER desconhecido: {PROVIDER} (use {', '.join(PROVIDERS)})"
+        return tr("unknown ATA_LLM_PROVIDER: {p} (use {ps})", p=PROVIDER, ps=", ".join(PROVIDERS))
     if PROVIDER == "claude-code":
-        return "" if shutil.which("claude") else "precisa do Claude Code (claude) instalado"
+        return "" if shutil.which("claude") else tr("needs Claude Code (claude) installed")
     if not model():
-        return f"falta ATA_LLM_MODEL para o provider {PROVIDER}"
+        return tr("ATA_LLM_MODEL is missing for the {p} provider", p=PROVIDER)
     if PROVIDER in ("anthropic", "openai") and not BASE_URL and not api_key():
-        return (f"falta a chave da API: ATA_LLM_API_KEY, ou no Keychain com "
-                f"`security add-generic-password -s ata -a {PROVIDER} -w`")
+        return tr("the API key is missing: ATA_LLM_API_KEY, or in the Keychain with "
+                  "`security add-generic-password -s ata -a {p} -w`", p=PROVIDER)
     return ""
 
 
@@ -188,9 +190,9 @@ def complete(prompt, *, system=None, json_mode=False, connectors=False, timeout=
             out = subprocess.run(cmd, input=prompt, env=claude_env(), capture_output=True, text=True,
                                  timeout=timeout, cwd=tempfile.gettempdir())
         except subprocess.TimeoutExpired:
-            raise LLMError("o Claude não respondeu a tempo")
+            raise LLMError(tr("Claude didn't answer in time"))
         if out.returncode != 0 or not out.stdout.strip():
-            raise LLMError(out.stderr.strip()[:300] or "sem resposta")
+            raise LLMError(out.stderr.strip()[:300] or tr("no answer"))
         return out.stdout.strip()
     return chat([{"role": "user", "content": prompt}], system=system, json_mode=json_mode, timeout=timeout)
 
@@ -201,7 +203,7 @@ def chat(messages, *, system=None, json_mode=False, timeout=600):
     if why:
         raise LLMError(why)
     if PROVIDER == "claude-code":
-        raise LLMError("com o Claude Code, as conversas usam sessões do próprio claude")
+        raise LLMError(tr("with Claude Code, conversations use claude's own sessions"))
     if PROVIDER == "anthropic":
         body = {"model": model(), "max_tokens": MAX_TOKENS, "messages": messages}
         if system:
@@ -225,7 +227,7 @@ def chat(messages, *, system=None, json_mode=False, timeout=600):
         data = _post(f"{base_url()}/chat/completions", body, {"Authorization": f"Bearer {key}"} if key else {}, timeout)
         text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
     if not text.strip():
-        raise LLMError("sem resposta")
+        raise LLMError(tr("no answer"))
     return text.strip()
 
 
@@ -239,6 +241,6 @@ def _post(url, body, headers, timeout):
         detail = e.read().decode(errors="replace")[:300]
         raise LLMError(f"{label()}: HTTP {e.code} {detail}")
     except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise LLMError(f"{label()}: não consegui ligar a {url} ({getattr(e, 'reason', e)})")
+        raise LLMError(tr("{llm}: couldn't connect to {url} ({why})", llm=label(), url=url, why=getattr(e, "reason", e)))
     except ValueError:
-        raise LLMError(f"{label()}: resposta inválida")
+        raise LLMError(tr("{llm}: invalid response", llm=label()))

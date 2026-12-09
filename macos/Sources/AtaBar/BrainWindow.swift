@@ -22,8 +22,8 @@ final class BrainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUID
             guard let self else { return }
             guard let base else {
                 let alert = NSAlert()
-                alert.messageText = "Não foi possível abrir o Ata"
-                alert.informativeText = "O servidor local não arrancou. Veja ~/second-brain/.ata/logs/ui.log."
+                alert.messageText = L("Couldn't open Ata")
+                alert.informativeText = L("The local server didn't start. See {log}.", ["log": Paths.logs.appendingPathComponent("ui.log").path])
                 alert.runModal()
                 return
             }
@@ -151,7 +151,7 @@ final class BrainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUID
         field.stringValue = defaultText ?? ""
         alert.accessoryView = field
         alert.addButton(withTitle: "OK")
-        alert.addButton(withTitle: "Cancelar")
+        alert.addButton(withTitle: L("Cancel"))
         alert.window.initialFirstResponder = field
         completionHandler(alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil)
     }
@@ -170,7 +170,7 @@ final class BrainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUID
         let alert = NSAlert()
         alert.messageText = message
         alert.addButton(withTitle: "OK")
-        alert.addButton(withTitle: "Cancelar")
+        alert.addButton(withTitle: L("Cancel"))
         completionHandler(alert.runModal() == .alertFirstButtonReturn)
     }
 
@@ -184,11 +184,11 @@ final class BrainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUID
         let origin = message.frameInfo.securityOrigin
         guard origin.host == baseURL?.host, origin.port == baseURL?.port ?? 0,
               let body = message.body as? [String: Any], let calendar else {
-            return replyHandler(nil, "pedido recusado")
+            return replyHandler(nil, L("request refused"))
         }
         calendar.ensureAccess { granted in
             guard granted else {
-                return replyHandler(nil, "Sem acesso ao calendário: Definições do Sistema → Privacidade → Calendários → Ata")
+                return replyHandler(nil, L("No access to the calendar: System Settings → Privacy & Security → Calendars → Ata"))
             }
             switch body["action"] as? String {
             case "calendars":
@@ -200,9 +200,9 @@ final class BrainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUID
                 parser.locale = Locale(identifier: "en_US_POSIX")
                 parser.timeZone = .current
                 parser.dateFormat = allDay ? "yyyy-MM-dd" : "yyyy-MM-dd'T'HH:mm"
-                guard let date = parser.date(from: start) else { return replyHandler(nil, "data inválida") }
+                guard let date = parser.date(from: start) else { return replyHandler(nil, L("invalid date")) }
                 do {
-                    let name = try calendar.addEvent(title: body["title"] as? String ?? "Compromisso",
+                    let name = try calendar.addEvent(title: body["title"] as? String ?? L("Commitment"),
                                                      notes: body["notes"] as? String ?? "", start: date,
                                                      allDay: allDay, minutes: body["minutes"] as? Int ?? 30,
                                                      calendarID: body["calendar"] as? String)
@@ -211,7 +211,7 @@ final class BrainWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, WKUID
                     replyHandler(nil, error.localizedDescription)
                 }
             default:
-                replyHandler(nil, "ação desconhecida")
+                replyHandler(nil, L("unknown action"))
             }
         }
     }

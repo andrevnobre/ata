@@ -4,19 +4,19 @@
   ata ["optional title"]           record (Ctrl+C to stop), then process
   ata process <folder> [title]     (re)process an existing recording
   ata refresh <note.md>...         summarize a note again and update people/commitments/decisions
-  ata apagar <note.md>...          delete a meeting: its note, audio and every entry it left in the
+  ata delete <note.md>...          delete a meeting: its note, audio and every entry it left in the
                                    second brain (files go to .ata/trash/, so it can be undone by hand)
   ata name <note.md> <label> <name> [<label> <name>]...   name voices ("Speaker 2" → "Marta");
                                    ata learns them for next time
-  ata juntar                       list pages that look like the same person ("Inês" / "Inês Souza")
-  ata juntar "Inês" "Inês Souza"   fold the first page into the second; "Inês" becomes an alias
-  ata briefing "Nome"              prepare a 1:1: open commitments, topics to pick up, questions
-  ata briefing --time "Time"       where a team stands, across its meetings (and Jira/Confluence/Slack)
-  ata semana [--formato state-of-me|5-15] [--de D] [--ate D] [--para "quem"] [--notas "…"]
+  ata merge                        list pages that look like the same person ("Inês" / "Inês Souza")
+  ata merge "Inês" "Inês Souza"    fold the first page into the second; "Inês" becomes an alias
+  ata briefing "Name"              prepare a 1:1: open commitments, topics to pick up, questions
+  ata briefing --team "Team"       where a team stands, across its meetings (and Jira/Confluence/Slack)
+  ata week [--format state-of-me|5-15] [--from D] [--to D] [--for "who"] [--notes "…"]
                                    an update to share, from the meetings and commitments of a period:
                                    "State of me" for your manager (blockers, priorities, on my radar)
-                                   or a "5-15" for peers; dates AAAA-MM-DD, default Monday to today
-  ata anexar "Nome" <file>...      keep documents about a person (md, txt, doc/docx, pdf, rtf, odt,
+                                   or a "5-15" for peers; dates YYYY-MM-DD, default Monday to today
+  ata attach "Name" <file>...      keep documents about a person (md, txt, doc/docx, pdf, rtf, odt,
                                    html) as context for their briefings: old 1:1 notes, reviews…
   ata serve [--port N]             open the second brain in the browser (team, people, commitments…)
   ata export [--out DIR] [--no-audio] [--no-trash]
@@ -46,6 +46,8 @@ the menu bar app doesn't see your shell's environment, so prefer the file):
   ATA_LLM_MODEL          the model (required for openai and ollama)
   ATA_LLM_BASE_URL       the API's address (openai-compatible servers, a remote Ollama)
   ATA_LLM_API_KEY        the API key (or in the Keychain: security add-generic-password -s ata -a <provider> -w)
+  ATA_UI_LANG            the language of the app and these messages: en, pt-PT or pt-BR
+                         (default: the Mac's language). Meetings keep their own language.
   ATA_LLM_CONTEXT        Ollama's context window in tokens (default 32768)
 """
 
@@ -77,6 +79,7 @@ def load_config(path=HOME / ".config/ata/env"):
 load_config()
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ata_llm as llm  # noqa: E402  (reads the settings load_config just put in the environment)
+from ata_i18n import tr  # noqa: E402
 
 BRAIN = Path(os.environ.get("ATA_BRAIN", HOME / "second-brain"))
 
@@ -251,7 +254,7 @@ def finish_diarization(proc):
         return None, {}
     out, _ = proc.communicate()
     if proc.returncode != 0:
-        log(f"separação de vozes falhou; a usar \"{OTHERS}\"")
+        log(tr("voice separation failed; using \"{others}\"", others=OTHERS))
         return None, {}
     try:
         data = json.loads(out)
@@ -477,7 +480,7 @@ def open_commitment_lines(before_stem=None, limit=60):
 
 def summarize(transcript, title_hint, when, speakers=(), attendees=(), before_stem=None):
     if not llm.available():
-        log(f"sem resumo: {llm.problem()}")
+        log(tr("no summary: {why}", why=llm.problem()))
         return None
     pending = open_commitment_lines(before_stem)
     items = "\n".join(f"{i}. " + re.sub(r" · \[\[meetings/[^\]]*\]\]", "", l[6:]) for i, l in enumerate(pending, 1))
@@ -501,7 +504,7 @@ def summarize(transcript, title_hint, when, speakers=(), attendees=(), before_st
         summary["done"] = done
         return summary
     except Exception as exc:  # the summary is optional: never lose a transcript over it
-        log(f"resumo falhou ({exc}); a guardar só a transcrição")
+        log(tr("summary failed ({exc}); keeping the transcript only", exc=exc))
         return None
 
 
@@ -538,7 +541,7 @@ def rename_speaker(note_path, label, name, resummarize=True):
     name = name.strip()
     text = note_path.read_text()
     if f"] {label}:**" not in text:
-        sys.exit(f'"{label}" não aparece na transcrição')
+        sys.exit(tr('"{label}" isn\'t in the transcript', label=label))
     if label != name:
         text = text.replace(f"] {label}:**", f"] {name}:**")
         note_path.write_text(text)
@@ -803,7 +806,7 @@ def follow_mention(name):
     mentions = load_json(MENTIONS, {})
     key = next((k for k in mentions if slugify(k) == slugify(name)), None)
     if key is None:
-        raise KeyError("pessoa não encontrada")
+        raise KeyError(tr("person not found"))
     known = people()
     PEOPLE.mkdir(parents=True, exist_ok=True)
     for e in reversed(mentions[key]):
@@ -904,13 +907,13 @@ def duplicate_suggestions(known=None):
             # p's own name only: once "Inês" is Inês Souza's alias, it says nothing about Inês Lima
             # same email or name: either could be the one to keep, so only one side asks
             if p.get("email") and p.get("email") == q.get("email"):
-                why = "mesmo email" if shorter(p, q) else None
+                why = "same email" if shorter(p, q) else None
             elif person_keys(p) & person_keys(q):
-                why = "mesmo nome" if shorter(p, q) else None
+                why = "same name" if shorter(p, q) else None
             elif any(is_short_form(p["nome"], b) for b in person_names_all(q)):
-                why = "nome curto"
+                why = "short name"
             elif any(nickname_of(p["nome"], b) for b in person_names_all(q)):
-                why = "apelido?"
+                why = "nickname?"
             else:
                 why = None
             if why:
@@ -925,7 +928,7 @@ def merge_people(src, dst):
     commitments and voice to dst, keep src's names as dst's aliases, and retire src's
     page to .ata/trash/people/. Returns dst's name."""
     if src["path"] == dst["path"]:
-        raise ValueError("é a mesma página")
+        raise ValueError(tr("it's the same page"))
     s_text, d_text = src["path"].read_text(), dst["path"].read_text()
     s_fm, d_fm = frontmatter(s_text), frontmatter(d_text)
     src_keys = person_keys(src)
@@ -1246,7 +1249,7 @@ def delete_meeting(note_path):
     without the link), and its note, audio and voices, which go to .ata/trash/<stem>/."""
     note_path = Path(note_path).resolve()
     if note_path.parent != MEETINGS.resolve() or not note_path.exists():
-        sys.exit(f"não é uma reunião do second brain: {note_path}")
+        sys.exit(tr("not a meeting of the second brain: {path}", path=note_path))
     stem = note_path.stem
     link = f"[[meetings/{stem}|"
     forget_mentions(stem)
@@ -1314,7 +1317,7 @@ def ask_llm(prompt, what, connectors=True, json_mode=False):
     try:
         return llm.complete(prompt, connectors=connectors, json_mode=json_mode, timeout=900)
     except llm.LLMError as e:
-        sys.exit(f"{what} falhou: {e}")
+        sys.exit(tr("{what} failed: {e}", what=tr(what), e=e))
 
 
 # ---------------------------------------------------------------- briefings
@@ -1567,10 +1570,10 @@ def safe_filename(name):
     name = Path(str(name).replace("\\", "/")).name.strip().lstrip(".")
     name = re.sub(r'[\x00-\x1f:"<>|?*]', "", name)
     if not name:
-        raise ValueError("nome de ficheiro inválido")
+        raise ValueError(tr("invalid file name"))
     if Path(name).suffix.lower() not in ATTACHMENT_EXT:
-        raise ValueError(f"tipo de ficheiro não suportado: {name} "
-                         f"(aceito {', '.join(sorted(e[1:] for e in ATTACHMENT_EXT))})")
+        raise ValueError(tr("file type not supported: {name} (use {types})", name=name,
+                            types=", ".join(sorted(e[1:] for e in ATTACHMENT_EXT))))
     return name
 
 
@@ -1593,7 +1596,7 @@ def attach(person, name, data):
 def remove_attachment(person, name):
     target = attachment_dir(person) / Path(name).name
     if not target.is_file() or is_sidecar(target):
-        raise KeyError("documento não encontrado")
+        raise KeyError(tr("document not found"))
     sidecar(target).unlink(missing_ok=True)
     target.unlink()
 
@@ -1668,7 +1671,7 @@ def briefing(name):
     if person is None:
         team = find_team(name)
         if team is None:
-            sys.exit(f"não conheço ninguém (nem nenhum time) chamado {name} (ver people/ e teams/)")
+            sys.exit(tr("I don't know anyone (or any team) called {name} (see people/ and teams/)", name=name))
         return team_briefing(team)
     prompt = BRIEFING_PROMPT.format(owner=OWNER or "the user", name=person["nome"], today=today_label(),
                                     language=OUTPUT_LANGUAGE)
@@ -1803,13 +1806,13 @@ def update_context(start, end, notes=""):
 def weekly_update(start, end, audience="", notes="", fmt="state-of-me"):
     """Generate the update, save it in .ata/updates/<start>_<end>_<format>.md and return its id."""
     if end < start:
-        sys.exit("o fim do período é antes do início")
+        sys.exit(tr("the end of the period is before its start"))
     if fmt not in UPDATE_FORMATS:
-        sys.exit(f"formato desconhecido: {fmt} (state-of-me ou 5-15)")
+        sys.exit(tr("unknown format: {fmt} (state-of-me or 5-15)", fmt=fmt))
     owner = OWNER or "the user"
     context, counts = update_context(start, end, notes)
     if not (counts["reunioes"] or counts["feitos"] or notes.strip()):
-        sys.exit(f"não há reuniões nem compromissos feitos entre {start} e {end}")
+        sys.exit(tr("no meetings or done commitments between {start} and {end}", start=start, end=end))
     what, default_audience, sections = UPDATE_FORMATS[fmt]
     audience = audience.strip() or default_audience
     prompt = UPDATE_INTRO.format(owner=owner, what=what, start=start, end=end, audience=audience,
@@ -1847,7 +1850,7 @@ def process(folder, title_hint=None, with_summary=True):
     limit = meta.get("end_seconds", meta.get("fim_segundos"))
     limit = limit if isinstance(limit, (int, float)) else None
     if limit and limit < seconds:
-        log(f"a usar só os primeiros {round(limit / 60)} min: a chamada acabou aí")
+        log(tr("using only the first {min} min: the call ended there", min=round(limit / 60)))
         seconds = limit
     else:
         limit = None
@@ -1857,16 +1860,16 @@ def process(folder, title_hint=None, with_summary=True):
         tmp = Path(tmp)
         mic16, system16 = to_16k(mic, tmp, limit), to_16k(system, tmp, limit)
         diarization = start_diarization(system16)
-        log("a transcrever o teu microfone…")
+        log(tr("transcribing your microphone…"))
         mine = transcribe(mic16)
-        log("a transcrever os outros participantes…")
+        log(tr("transcribing the other participants…"))
         others = transcribe(system16)
         if diarization:
-            log("a separar as vozes dos outros participantes…")
+            log(tr("telling the other participants' voices apart…"))
         turns, voices = finish_diarization(diarization)
     recognized = match_voices(voices)
     if recognized:
-        log("vozes reconhecidas: " + ", ".join(sorted(recognized.values())))
+        log(tr("voices recognized: {names}", names=", ".join(sorted(recognized.values()))))
     mine = utterances([(s, e, t, ME) for s, e, t in mine])
     others, labels = label_speakers(others, turns, recognized)
     others = utterances(others)
@@ -1889,16 +1892,16 @@ def process(folder, title_hint=None, with_summary=True):
         transcript = merge(drop_echo(mine, others), others)
         speaker_voices = {name: dict(speaker_voices[unknown[0]], source="calendar")}
         speakers = []
-        log(f"1:1 com {name}: a outra voz deve ser de {name} (por confirmar)")
+        log(tr("1:1 with {name}: the other voice should be {name}'s (to confirm)", name=name))
 
     if not transcript and seconds < 60:  # started by mistake: nothing worth keeping
         shutil.rmtree(folder)
-        print("\n✓ Gravação vazia descartada")
+        print("\n✓ " + tr("Empty recording discarded"))
         return
 
     summary = None
     if with_summary and transcript:
-        log(f"a resumir com {llm.label()}…")
+        log(tr("summarizing with {llm}…", llm=llm.label()))
         summary = summarize(transcript, title_hint, when, speakers, attendees)
         inferred = (summary or {}).get("speakers")
         transcript = apply_speaker_names(transcript, inferred)
@@ -1907,7 +1910,7 @@ def process(folder, title_hint=None, with_summary=True):
     stem = f"{when:%Y-%m-%d-%H%M}-" + slugify((summary or {}).get("title") or title_hint or "meeting")
     AUDIO.mkdir(parents=True, exist_ok=True)
     audio_path = AUDIO / f"{stem}.m4a"
-    log("a comprimir o áudio…")
+    log(tr("compressing the audio…"))
     inputs = [p for p in (mic, system) if p.exists() and p.stat().st_size > 10_000]
     cmd = ["ffmpeg", "-loglevel", "error", "-y"]
     for p in inputs:
@@ -1924,7 +1927,7 @@ def process(folder, title_hint=None, with_summary=True):
     print(f"\n✓ {title}\n  {note_path}")
     pending = review_total()
     if pending:
-        print(f"  rever: {pending}")
+        print("  " + tr("to review: {what}", what=pending))
 
 
 def review_total():
@@ -1935,7 +1938,7 @@ def review_total():
         ata_server.ata = sys.modules[__name__]
         return ata_server.review()["total"]
     except Exception as exc:  # a count for a notification: never fail a meeting over it
-        log(f"não consegui contar o que há para rever ({exc})")
+        log(tr("couldn't count what there is to review ({exc})", exc=exc))
         return 0
 
 
@@ -1949,12 +1952,12 @@ def refresh(note_path):
     when = dt.datetime.strptime(fm["date"], "%Y-%m-%d %H:%M")
     transcript = text.partition(TRANSCRIPT + "\n\n")[2].strip()
     if not transcript or transcript == NO_SPEECH:
-        sys.exit("esta nota não tem transcrição")
+        sys.exit(tr("this note has no transcript"))
     speakers = sorted(set(re.findall(rf"\] ({SPEAKER} \d+):\*\*", transcript)))
-    log(f"a resumir com {llm.label()}…")
+    log(tr("summarizing with {llm}…", llm=llm.label()))
     summary = summarize(transcript, None, when, speakers, [g["nome"] for g in note_guests(fm)], note_path.stem)
     if not summary:
-        sys.exit("o resumo falhou; a nota ficou como estava")
+        sys.exit(tr("the summary failed; the note was left as it was"))
     transcript = apply_speaker_names(transcript, summary.get("speakers"))
     voices_file = SPEAKERS / f"{note_path.stem}.json"
     if voices_file.exists():
@@ -1980,7 +1983,7 @@ def export_brain(out_dir=None, audio=True, trash=True, quiet=False):
     (under a "second-brain/" folder). Returns the zip's path."""
     import zipfile
     if not BRAIN.is_dir():
-        sys.exit(f"não há second brain em {BRAIN}")
+        sys.exit(tr("there's no second brain in {path}", path=BRAIN))
     out_dir = Path(out_dir or Path.cwd()).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / f"ata-export-{dt.datetime.now():%Y-%m-%d-%H%M%S}.zip"
@@ -2001,7 +2004,7 @@ def export_brain(out_dir=None, audio=True, trash=True, quiet=False):
             files.append(f)
             total += f.stat().st_size
     if not quiet:
-        log(f"a exportar {len(files)} ficheiros ({total / 1e6:.0f} MB)…")
+        log(tr("exporting {n} files ({mb} MB)…", n=len(files), mb=f"{total / 1e6:.0f}"))
     with zipfile.ZipFile(partial, "w", allowZip64=True) as z:
         for f in files:
             kind = zipfile.ZIP_STORED if f.suffix.lower() in STORED_EXT else zipfile.ZIP_DEFLATED
@@ -2010,7 +2013,7 @@ def export_brain(out_dir=None, audio=True, trash=True, quiet=False):
         bad = z.testzip()
         if bad or len(z.namelist()) != len(files):
             partial.unlink(missing_ok=True)
-            sys.exit(f"a exportação ficou incompleta ({bad or 'faltam ficheiros'}); nada foi alterado")
+            sys.exit(tr("the export is incomplete ({why}); nothing was changed", why=bad or tr("files missing")))
     partial.replace(target)
     return target
 
@@ -2180,7 +2183,7 @@ def move_path(src, dst):
     if src.read_bytes() == dst.read_bytes():
         src.unlink()
         return
-    sys.exit(f"migração: {src} e {dst} existem os dois e são diferentes; resolve à mão e corre `ata migrate` de novo")
+    sys.exit(tr("migration: {src} and {dst} both exist and differ; sort it out by hand and run `ata migrate` again", src=src, dst=dst))
 
 
 def rewrite(path, change):
@@ -2305,7 +2308,7 @@ def ensure_brain(backup=True):
     full export) the first time. Safe to call from several processes at once."""
     if BRAIN_INFO.exists() and brain_schema() >= SCHEMA:
         if brain_schema() > SCHEMA:
-            sys.exit(f"{BRAIN} foi escrito por uma versão mais nova do ata; atualiza o ata")
+            sys.exit(tr("{path} was written by a newer version of ata; update ata", path=BRAIN))
         ensure_guide()
         return
     import fcntl
@@ -2317,10 +2320,10 @@ def ensure_brain(backup=True):
             return
         info = {"schema": SCHEMA}
         if schema == 1:
-            log(f"a converter o second brain para o formato novo (nomes em inglês): {BRAIN}")
+            log(tr("converting the second brain to the new format (English names): {path}", path=BRAIN))
             if backup:
                 zip_path = export_brain(BACKUPS)
-                log(f"cópia completa antes da conversão: {zip_path}")
+                log(tr("full copy before converting: {path}", path=zip_path))
                 info["backup"] = str(zip_path)
             migrate_v1()
             info["migrated"] = {"from": 1, "at": f"{dt.datetime.now():%Y-%m-%d %H:%M}"}
@@ -2329,10 +2332,21 @@ def ensure_brain(backup=True):
     (STATE / "migrate.lock").unlink(missing_ok=True)
 
 
+# The commands' first names were Portuguese; they still work (the menu bar app and old
+# scripts use them).
+OLD_COMMANDS = {"semana": "week", "anexar": "attach", "juntar": "merge", "apagar": "delete"}
+OLD_FLAGS = {"briefing": {"--time": "--team"},
+             "week": {"--de": "--from", "--ate": "--to", "--para": "--for", "--notas": "--notes", "--formato": "--format"}}
+
+
 def main():
     args = sys.argv[1:]
     with_summary = "--no-summary" not in args
     args = [a for a in args if a != "--no-summary"]
+    if args:
+        args[0] = OLD_COMMANDS.get(args[0], args[0])
+        flags = OLD_FLAGS.get(args[0], {})
+        args = [args[0]] + [flags.get(a, a) for a in args[1:]]
     if args[:1] in (["-h"], ["--help"]):
         print(__doc__)
         return
@@ -2342,51 +2356,51 @@ def main():
         return
     if args[:1] == ["migrate"]:
         if brain_schema() >= SCHEMA:
-            print(f"✓ {BRAIN} já está no formato atual")
+            print("✓ " + tr("{path} is already in the current format", path=BRAIN))
             return
         ensure_brain(backup="--no-backup" not in args)
-        print(f"✓ {BRAIN} convertido" + (f"; cópia em {load_json(BRAIN_INFO, {}).get('backup')}"
-                                         if load_json(BRAIN_INFO, {}).get("backup") else ""))
+        backup = load_json(BRAIN_INFO, {}).get("backup")
+        print("✓ " + tr("{path} converted", path=BRAIN) + (tr("; copy in {path}", path=backup) if backup else ""))
         return
     ensure_brain()
     MEETINGS.mkdir(parents=True, exist_ok=True)
 
     # Commands that only read and write the second brain.
     if args[:1] == ["briefing"]:
-        if len(args) == 3 and args[1] == "--time":
+        if len(args) == 3 and args[1] == "--team":
             team = find_team(args[2])
             if team is None:
-                sys.exit(f"não conheço nenhum time chamado {args[2]} (ver teams/)")
+                sys.exit(tr("I don't know any team called {name} (see teams/)", name=args[2]))
             print(team_briefing(team))
             return
         if len(args) != 2:
-            sys.exit('usage: ata briefing "Nome"  |  ata briefing --time "Time"')
+            sys.exit('usage: ata briefing "Name"  |  ata briefing --team "Team"')
         print(briefing(args[1]))
         return
-    if args[:1] == ["semana"]:
+    if args[:1] == ["week"]:
         opt = lambda k: args[args.index(k) + 1] if k in args and args.index(k) + 1 < len(args) else ""
         try:
             start, end = week_bounds()
-            start = dt.date.fromisoformat(opt("--de")) if opt("--de") else start
-            end = dt.date.fromisoformat(opt("--ate")) if opt("--ate") else max(end, start)
+            start = dt.date.fromisoformat(opt("--from")) if opt("--from") else start
+            end = dt.date.fromisoformat(opt("--to")) if opt("--to") else max(end, start)
         except ValueError:
-            sys.exit('usage: ata semana [--de AAAA-MM-DD] [--ate AAAA-MM-DD] [--para "quem"] [--notas "…"]')
-        uid = weekly_update(start, end, opt("--para"), opt("--notas"), opt("--formato") or "state-of-me")
+            sys.exit('usage: ata week [--format state-of-me|5-15] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--for "who"] [--notes "…"]')
+        uid = weekly_update(start, end, opt("--for"), opt("--notes"), opt("--format") or "state-of-me")
         print((UPDATES / f"{uid}.md").read_text().partition("\n---\n")[2].strip())
         return
-    if args[:1] == ["anexar"]:
+    if args[:1] == ["attach"]:
         if len(args) < 3:
-            sys.exit('usage: ata anexar "Nome" <ficheiro>...')
+            sys.exit('usage: ata attach "Name" <file>...')
         person = find_person(args[1], people())
         if person is None:
-            sys.exit(f"não conheço ninguém chamado {args[1]} (ver people/)")
+            sys.exit(tr("I don't know anyone called {name} (see people/)", name=args[1]))
         for f in args[2:]:
             try:
                 saved, chars = attach(person, Path(f).name, Path(f).expanduser().read_bytes())
             except (OSError, ValueError) as e:
                 print(f"✗ {f}: {e}", file=sys.stderr)
                 continue
-            print(f"✓ {saved.relative_to(BRAIN)}" + ("" if chars else "  (sem texto legível)"))
+            print(f"✓ {saved.relative_to(BRAIN)}" + ("" if chars else "  " + tr("(no readable text)")))
         return
     if args[:1] == ["serve"]:
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -2402,28 +2416,28 @@ def main():
         for label, name in pairs:
             learned = rename_speaker(args[1], label, name, resummarize=False)
             changed |= label != name.strip()
-            print(f"✓ {label} → {name}" + (" (voz guardada)" if learned else ""))
+            print(f"✓ {label} → {name}" + (" " + tr("(voice saved)") if learned else ""))
         if changed:
             refresh(args[1])
         return
-    if args[:1] == ["juntar"]:
+    if args[:1] == ["merge"]:
         if len(args) == 1:  # list what looks like the same person twice
             for p, cands in duplicate_suggestions():
-                print(f"{p['nome']}  →  " + " ou ".join(f"{q['nome']} ({why})" for q, why in cands) + "?")
+                print(f"{p['nome']}  →  " + tr(" or ").join(f"{q['nome']} ({tr(why)})" for q, why in cands) + "?")
             return
         if len(args) != 3:
-            sys.exit('usage: ata juntar ["Inês" "Inês Souza"]')
+            sys.exit('usage: ata merge ["Inês" "Inês Souza"]')
         known = people()
         src, dst = find_person(args[1], known), find_person(args[2], known)
         if src is None or dst is None:
-            sys.exit(f"não conheço {args[1] if src is None else args[2]} (ver people/)")
+            sys.exit(tr("I don't know {name} (see people/)", name=args[1] if src is None else args[2]))
         print(f"✓ {src['nome']} → {merge_people(src, dst)}")
         return
-    if args[:1] == ["apagar"]:
+    if args[:1] == ["delete"]:
         if len(args) < 2:
-            sys.exit("usage: ata apagar <note.md>...")
+            sys.exit("usage: ata delete <note.md>...")
         for note in args[1:]:
-            print(f"✓ apagada; ficheiros em {delete_meeting(note)}")
+            print("✓ " + tr("deleted; files in {path}", path=delete_meeting(note)))
         return
     if args[:1] == ["refresh"]:
         if len(args) < 2:

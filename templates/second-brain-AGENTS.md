@@ -27,7 +27,7 @@ language of the question, quoting the notes as they are.
   remembering about the person.
 - `people/attachments/<name>/`: documents about the person (old 1:1 notes, reviews, career
   plans), often from before `ata`. For .docx/.pdf/.rtf there's a `<file>.txt` next to it with the
-  text: read that one. Added in the window or with `ata anexar "Name" <file>`.
+  text: read that one. Added in the window or with `ata attach "Name" <file>`.
 - `teams/<name>.md`: a team. Frontmatter `name`, `members` (names as in `people/`), `aliases`,
   `jira` (project keys), `confluence` (spaces), `slack` (channels); a "Notes" section by hand. A
   meeting belongs to the team if its title names it or if the members are most of its

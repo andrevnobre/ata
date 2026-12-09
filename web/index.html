@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,22 +10,23 @@
   <aside class="sidebar">
     <div class="brand"><span class="logo">◉</span> Ata</div>
     <form class="search" id="search-form" role="search">
-      <input id="search" type="search" placeholder="Procurar…  ⌘K" autocomplete="off" aria-label="Procurar">
+      <input id="search" type="search" placeholder="Search…  ⌘K" data-i18n-placeholder="Search…  ⌘K" autocomplete="off" aria-label="Search" data-i18n-label="Search">
     </form>
     <nav>
-      <a href="#/" data-nav="equipa">Equipa</a>
-      <a href="#/rever" data-nav="rever">Para rever <span class="count" id="nav-rever"></span></a>
-      <a href="#/times" data-nav="times">Times</a>
-      <a href="#/compromissos" data-nav="compromissos">Compromissos <span class="count" id="nav-abertos"></span></a>
-      <a href="#/reunioes" data-nav="reunioes">Reuniões</a>
-      <a href="#/decisoes" data-nav="decisoes">Decisões</a>
-      <a href="#/atualizacao" data-nav="atualizacao">Atualização</a>
-      <a href="#/perguntar" data-nav="perguntar">Perguntar</a>
+      <a href="#/" data-nav="equipa"><span data-i18n="People"></span></a>
+      <a href="#/rever" data-nav="rever"><span data-i18n="To review"></span> <span class="count" id="nav-rever"></span></a>
+      <a href="#/times" data-nav="times"><span data-i18n="Teams"></span></a>
+      <a href="#/compromissos" data-nav="compromissos"><span data-i18n="Commitments"></span> <span class="count" id="nav-abertos"></span></a>
+      <a href="#/reunioes" data-nav="reunioes"><span data-i18n="Meetings"></span></a>
+      <a href="#/decisoes" data-nav="decisoes"><span data-i18n="Decisions"></span></a>
+      <a href="#/atualizacao" data-nav="atualizacao"><span data-i18n="Update"></span></a>
+      <a href="#/perguntar" data-nav="perguntar"><span data-i18n="Ask"></span></a>
     </nav>
     <div class="sidebar-foot" id="brain-path"></div>
   </aside>
-  <main id="app" tabindex="-1"><p class="muted">A carregar…</p></main>
+  <main id="app" tabindex="-1"><p class="muted">…</p></main>
   <div id="toast" role="status" aria-live="polite"></div>
+  <script src="i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

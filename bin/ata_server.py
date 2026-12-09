@@ -26,6 +26,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+import ata_i18n
+from ata_i18n import tr, trn
+
 ata = None  # the bin/ata module, injected by serve()
 WEB = Path(__file__).resolve().parent.parent / "web"
 LOCK = threading.Lock()  # one writer at a time: the files are small and edits are rare
@@ -87,7 +90,7 @@ def set_meeting_teams(stem, slugs):
     """Link a meeting to teams by hand (a list, [] = none), or back to automatic (None)."""
     note = ata.MEETINGS / f"{stem}.md"
     if "/" in stem or not note.exists():
-        raise KeyError("reunião não encontrada")
+        raise KeyError(tr("meeting not found"))
     known = {t["slug"] for t in ata.teams()}
     with LOCK:
         text = note.read_text()
@@ -142,7 +145,7 @@ def _find_block(blocks, cid):
     for i, (line, _) in enumerate(blocks):
         if COMMITMENT.match(line) and line_id(line) == cid:
             return i
-    raise KeyError("compromisso não encontrado (o ficheiro mudou?)")
+    raise KeyError(tr("commitment not found (did the file change?)"))
 
 
 def _write_blocks(blocks):
@@ -154,9 +157,9 @@ def edit_commitment(cid, who, what, due, details):
     indented lines under it. Its tick, meeting link and calendar mark stay."""
     who, what = who.strip(), " ".join(what.split())
     if not who or not what:
-        raise ValueError("falta quem ou o quê")
+        raise ValueError(tr("who or what is missing"))
     if due and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
-        raise ValueError("prazo deve ser AAAA-MM-DD")
+        raise ValueError(tr("the deadline must be YYYY-MM-DD"))
     with LOCK:
         blocks = ata.commitment_blocks(ata.COMMITMENTS.read_text().splitlines())
         i = _find_block(blocks, cid)
@@ -191,7 +194,7 @@ def commitment_ics(cid, start, minutes):
     """An .ics for browsers (the app's window adds to the calendar directly)."""
     c = next((c for c in commitments() if c["id"] == cid), None)
     if c is None:
-        raise KeyError("compromisso não encontrado")
+        raise KeyError(tr("commitment not found"))
     esc_ics = lambda t: t.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
     if "T" in start:
         begin = dt.datetime.fromisoformat(start)
@@ -240,10 +243,10 @@ def person_summary(p, all_commitments, by_stem):
     if last_1on1:
         days = (dt.date.today() - dt.date.fromisoformat(last_1on1)).days
         if days > 21:
-            signals.append(f"sem 1:1 há {days} dias")
+            signals.append(tr("no 1:1 for {days} days", days=days))
     overdue = sum(1 for c in mine if c["overdue"])
     if overdue:
-        signals.append(f"{overdue} compromisso{'s' if overdue > 1 else ''} atrasado{'s' if overdue > 1 else ''}")
+        signals.append(trn(overdue, "{n} overdue commitment", "{n} overdue commitments"))
     return {
         "slug": p["path"].stem, "nome": p["nome"], "papel": fm.get("role") or "",
         "email": fm.get("email") or "", "aliases": p["aliases"],
@@ -274,7 +277,7 @@ def team_detail(slug):
     known, known_teams = ata.people(), ata.teams()
     t = next((t for t in known_teams if t["slug"] == slug), None)
     if t is None:
-        raise KeyError("time não encontrado")
+        raise KeyError(tr("team not found"))
     all_c = commitments()
     data = team_summary(t, known, all_c)
     data["notas"] = team_notes(t["path"].read_text())
@@ -302,9 +305,9 @@ def team_detail(slug):
 def add_team(name):
     name = name.strip()
     if not name:
-        raise ValueError("falta o nome")
+        raise ValueError(tr("the name is missing"))
     if ata.find_team(name):
-        raise ValueError(f"o time {name} já existe")
+        raise ValueError(tr("team {name} already exists", name=name))
     with LOCK:
         ata.TEAMS.mkdir(parents=True, exist_ok=True)
         path = ata.TEAMS / f"{ata.slugify(name)}.md"
@@ -315,7 +318,7 @@ def add_team(name):
 def save_team(slug, data):
     t = next((t for t in ata.teams() if t["slug"] == slug), None)
     if t is None:
-        raise KeyError("time não encontrado")
+        raise KeyError(tr("team not found"))
     with LOCK:
         text = t["path"].read_text()
         if isinstance(data.get("nome"), str) and data["nome"].strip():
@@ -339,7 +342,7 @@ def set_membership(person_slug, team_slug, member):
     p = find_slug(person_slug)
     t = next((t for t in ata.teams() if t["slug"] == team_slug), None)
     if p is None or t is None:
-        raise KeyError("pessoa ou time não encontrado")
+        raise KeyError(tr("person or team not found"))
     keys = ata.person_keys(p)
     known = ata.people()
     def is_them(name):
@@ -354,7 +357,7 @@ def set_membership(person_slug, team_slug, member):
 def delete_team(slug):
     t = next((t for t in ata.teams() if t["slug"] == slug), None)
     if t is None:
-        raise KeyError("time não encontrado")
+        raise KeyError(tr("team not found"))
     with LOCK:
         t["path"].unlink()
         (ata.BRIEFINGS / f"team-{slug}.md").unlink(missing_ok=True)
@@ -375,7 +378,7 @@ def duplicates():
         return {"slug": p["path"].stem, "nome": p["nome"], "aliases": p["aliases"],
                 "papel": ata.frontmatter(text).get("role") or "", "reunioes": len(entries),
                 "ultima": entries[0] if entries else None}
-    return [{"pessoa": brief(p), "candidatos": [dict(brief(q), motivo=why) for q, why in cands]}
+    return [{"pessoa": brief(p), "candidatos": [dict(brief(q), motivo=tr(why) if why else why) for q, why in cands]}
             for p, cands in ata.duplicate_suggestions()]
 
 
@@ -532,7 +535,7 @@ def review():
 def postpone(cid, days=7):
     c = next((c for c in commitments() if c["id"] == cid), None)
     if c is None:
-        raise KeyError("compromisso não encontrado")
+        raise KeyError(tr("commitment not found"))
     due = max(dt.date.today(), dt.date.fromisoformat(c["due"]) if c["due"] else dt.date.today()) + dt.timedelta(days=days)
     return edit_commitment(cid, c["who"], c["what"], f"{due:%Y-%m-%d}", c["details"])
 
@@ -561,7 +564,7 @@ def search(q):
 def update_file(uid):
     f = ata.UPDATES / f"{uid}.md"
     if "/" in uid or not f.exists():
-        raise KeyError("atualização não encontrada")
+        raise KeyError(tr("update not found"))
     return f
 
 
@@ -594,9 +597,9 @@ def toggle_commitment(cid):
 def add_commitment(who, what, due, details=""):
     who, what = who.strip(), " ".join(what.split())
     if not who or not what:
-        raise ValueError("falta quem ou o quê")
+        raise ValueError(tr("who or what is missing"))
     if due and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", due):
-        raise ValueError("prazo deve ser AAAA-MM-DD")
+        raise ValueError(tr("the deadline must be YYYY-MM-DD"))
     with LOCK:
         text = ata.COMMITMENTS.read_text() if ata.COMMITMENTS.exists() else ata.COMMITMENTS_HEADER
         line = f"- [ ] **{who}**: {what}" + (f"{ata.DUE}{due}" if due else "")
@@ -608,7 +611,7 @@ def add_commitment(who, what, due, details=""):
 def save_person(slug, data):
     p = find_slug(slug)
     if p is None:
-        raise KeyError("pessoa não encontrada")
+        raise KeyError(tr("person not found"))
     with LOCK:
         text = p["path"].read_text()
         if "notas" in data:
@@ -629,9 +632,9 @@ def save_person(slug, data):
 def add_person(name):
     name = name.strip()
     if not name:
-        raise ValueError("falta o nome")
+        raise ValueError(tr("the name is missing"))
     if ata.find_person(name, ata.people()):
-        raise ValueError(f"{name} já existe")
+        raise ValueError(tr("{name} already exists", name=name))
     ata.PEOPLE.mkdir(parents=True, exist_ok=True)
     path = ata.PEOPLE / f"{ata.slugify(name)}.md"
     path.write_text(ata.PERSON_TEMPLATE.format(
@@ -681,7 +684,7 @@ def append_note(name, note):
     """Add a dated line to a person's "Notas" (creating the person if needed)."""
     name, note = name.strip(), " ".join(note.split())
     if not name or not note:
-        raise ValueError("falta a pessoa ou o texto")
+        raise ValueError(tr("the person or the text is missing"))
     p = ata.find_person(name, ata.people())
     slug = p["path"].stem if p else add_person(name)
     p = find_slug(slug)
@@ -689,7 +692,7 @@ def append_note(name, note):
         text = p["path"].read_text()
         head, sep, rest = text.partition(ata.NOTES)
         if not sep:
-            raise ValueError(f"a página da pessoa não tem secção {ata.NOTES[3:]}")
+            raise ValueError(tr("the person's page has no {section} section", section=ata.NOTES[3:]))
         notes, tsep, tail = rest.partition(ata.TIMELINE)
         notes = notes.strip()
         notes = (notes + "\n" if notes else "") + f"- {dt.date.today():%Y-%m-%d}: {note}"
@@ -701,7 +704,7 @@ def ask(question, session=None):
     """One turn of a conversation over the second brain. Returns {"answer", "session"}."""
     question = question.strip()
     if not question:
-        raise ValueError("falta a pergunta")
+        raise ValueError(tr("the question is missing"))
     if not ata.llm.available():
         raise RuntimeError(ata.llm.problem())
     if ata.llm.has_agent():
@@ -715,7 +718,7 @@ def ask_agent(question, session=None):
     cmd = ata.llm.claude_cmd("Read", "Grep", "Glob")
     if session:
         if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", session):
-            raise ValueError("conversa inválida")
+            raise ValueError(tr("invalid conversation"))
         cmd[2:2] = ["--resume", session]
     else:
         session = str(uuid.uuid4())
@@ -726,7 +729,7 @@ def ask_agent(question, session=None):
     out = subprocess.run(cmd, env=ata.llm.claude_env(), input=question, capture_output=True, text=True,
                          timeout=900, cwd=str(ata.BRAIN))
     if out.returncode != 0 or not out.stdout.strip():
-        raise RuntimeError(out.stderr.strip()[:300] or "sem resposta")
+        raise RuntimeError(out.stderr.strip()[:300] or tr("no answer"))
     return {"answer": out.stdout.strip(), "session": session}
 
 
@@ -742,7 +745,7 @@ def ask_api(question, session=None):
     folder = ata.STATE / "conversations"
     if session:
         if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", session):
-            raise ValueError("conversa inválida")
+            raise ValueError(tr("invalid conversation"))
         history = ata.load_json(folder / f"{session}.json", {}).get("messages", [])
     else:
         session, history = str(uuid.uuid4()), []
@@ -767,7 +770,7 @@ def run_ata(*args):
     out = subprocess.run([sys.executable, str(Path(ata.__file__).resolve()), *args],
                          capture_output=True, text=True, timeout=900)
     if out.returncode != 0:
-        raise RuntimeError((out.stderr or out.stdout).strip().splitlines()[-1:] or ["falhou"])
+        raise RuntimeError((out.stderr or out.stdout).strip().splitlines()[-1:] or [tr("failed")])
     return out.stdout
 
 
@@ -821,7 +824,7 @@ class Handler(BaseHTTPRequestHandler):
                                   {"Content-Disposition": 'attachment; filename="compromisso.ics"'})
             return self.send_static(path)
         except KeyError as e:
-            return self._error(404, e.args[0] if e.args else "não encontrado")
+            return self._error(404, e.args[0] if e.args else tr("not found"))
         except Exception as e:  # keep serving; show the error in the page
             return self._error(500, f"{type(e).__name__}: {e}")
 
@@ -838,6 +841,8 @@ class Handler(BaseHTTPRequestHandler):
                     "abertos": sum(1 for c in all_c if not c["done"]),
                     "atrasados": sum(1 for c in all_c if c["overdue"]),
                     "reunioes": ms[:5]}
+        if route == "settings":  # the window's language
+            return {"lang": ata_i18n.LANG}
         if route == "llm":  # which LLM answers, for the window to say so
             return {"label": ata.llm.label(), "agent": ata.llm.has_agent(), "local": ata.llm.is_local(),
                     "problem": ata.llm.problem()}
@@ -847,7 +852,7 @@ class Handler(BaseHTTPRequestHandler):
             stem = route[8:]
             f = ata.MEETINGS / f"{stem}.md"
             if not f.exists() or "/" in stem:
-                raise KeyError("reunião não encontrada")
+                raise KeyError(tr("meeting not found"))
             text = f.read_text()
             data = meeting_summary(f)
             data["secoes"] = {k: v for k, v in sections(text).items() if k != ata.TRANSCRIPT[3:]}
@@ -906,7 +911,7 @@ class Handler(BaseHTTPRequestHandler):
         if route.startswith("person/"):
             p = find_slug(route[7:])
             if p is None:
-                raise KeyError("pessoa não encontrada")
+                raise KeyError(tr("person not found"))
             all_c = commitments()
             by_stem = {m["stem"]: m for m in meetings()}
             text = p["path"].read_text()
@@ -936,16 +941,16 @@ class Handler(BaseHTTPRequestHandler):
                 p = ata.find_person(q_, ata.people())
                 if p:
                     return {"slug": p["path"].stem}
-            raise KeyError("pessoa desconhecida")
+            raise KeyError(tr("unknown person"))
         if route == "search":
             return search((q.get("q") or [""])[0])
-        raise KeyError("rota desconhecida")
+        raise KeyError(tr("unknown route"))
 
     def send_static(self, path):
         rel = "index.html" if path in ("", "/") else path.lstrip("/")
         f = (WEB / rel).resolve()
         if WEB.resolve() not in f.parents or not f.is_file():
-            raise KeyError("não encontrado")
+            raise KeyError(tr("not found"))
         ctype = mimetypes.guess_type(f.name)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype.endswith("javascript"):
             ctype += "; charset=utf-8"
@@ -954,7 +959,7 @@ class Handler(BaseHTTPRequestHandler):
     def send_audio(self, rel):
         f = (ata.AUDIO / Path(rel).name).resolve()
         if not f.is_file():
-            raise KeyError("áudio não encontrado")
+            raise KeyError(tr("audio not found"))
         size = f.stat().st_size
         start, end = 0, size - 1
         rng = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
@@ -977,7 +982,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._host_ok() or self.headers.get("X-Ata") != "1":
-            return self._error(403, "pedido recusado")
+            return self._error(403, tr("request refused"))
         route = urlparse(self.path).path[5:] if self.path.startswith("/api/") else ""
         try:
             if route.startswith("upload/"):  # raw file bytes, not JSON
@@ -985,7 +990,7 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             return self._send(200, self.post_api(route, body) or {"ok": True})
         except KeyError as e:
-            return self._error(404, e.args[0] if e.args else "não encontrado")
+            return self._error(404, e.args[0] if e.args else tr("not found"))
         except (ValueError, RuntimeError) as e:
             return self._error(400, e.args[0] if e.args else str(e))
         except Exception as e:
@@ -994,10 +999,10 @@ class Handler(BaseHTTPRequestHandler):
     def upload(self, slug):
         p = find_slug(unquote(slug))
         if p is None:
-            raise KeyError("pessoa não encontrada")
+            raise KeyError(tr("person not found"))
         n = int(self.headers.get("Content-Length") or 0)
         if n > MAX_UPLOAD:
-            raise ValueError(f"ficheiro demasiado grande (máximo {MAX_UPLOAD // 1_000_000} MB)")
+            raise ValueError(tr("file too big (at most {mb} MB)", mb=MAX_UPLOAD // 1_000_000))
         name = unquote(self.headers.get("X-Filename") or "")
         data = self.rfile.read(n)
         with LOCK:
@@ -1009,10 +1014,10 @@ class Handler(BaseHTTPRequestHandler):
             slug, _, action = route[7:].partition("/")
             p = find_slug(slug)
             if p is None:
-                raise KeyError("pessoa não encontrada")
+                raise KeyError(tr("person not found"))
             target = ata.attachment_dir(p) / Path(body.get("name", "")).name
             if not target.is_file():
-                raise KeyError("documento não encontrado")
+                raise KeyError(tr("document not found"))
             if action == "abrir":  # in its own app (Word, Preview…), on this Mac
                 subprocess.run(["open", str(target)], check=False)
                 return {"ok": True}
@@ -1020,7 +1025,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     ata.remove_attachment(p, target.name)
                 return {"ok": True}
-            raise KeyError("rota desconhecida")
+            raise KeyError(tr("unknown route"))
         if route == "commitments/toggle":
             return {"id": toggle_commitment(body.get("id", ""))}
         if route == "commitments/edit":
@@ -1040,8 +1045,8 @@ class Handler(BaseHTTPRequestHandler):
         if route.startswith("meeting/") and route.endswith("/apagar"):
             note = ata.MEETINGS / f"{route[8:-7]}.md"
             if "/" in route[8:-7] or not note.exists():
-                raise KeyError("reunião não encontrada")
-            run_ata("apagar", str(note))
+                raise KeyError(tr("meeting not found"))
+            run_ata("delete", str(note))
             return {"ok": True}
         if route.startswith("meeting/") and route.endswith("/times"):
             slugs = body.get("times")
@@ -1061,15 +1066,15 @@ class Handler(BaseHTTPRequestHandler):
         if route.startswith("briefing-time/"):
             t = next((t for t in ata.teams() if t["slug"] == route[14:]), None)
             if t is None:
-                raise KeyError("time não encontrado")
-            run_ata("briefing", "--time", t["nome"])
+                raise KeyError(tr("team not found"))
+            run_ata("briefing", "--team", t["nome"])
             return {"ok": True}
         if route == "people/add":
             return {"slug": add_person(body.get("nome", ""))}
         if route == "people/juntar":  # {"de": slug, "para": slug}: they are the same person
             src, dst = find_slug(body.get("de", "")), find_slug(body.get("para", ""))
             if src is None or dst is None:
-                raise KeyError("pessoa não encontrada")
+                raise KeyError(tr("person not found"))
             with LOCK:
                 ata.merge_people(src, dst)
             return {"slug": dst["path"].stem}
@@ -1084,7 +1089,7 @@ class Handler(BaseHTTPRequestHandler):
             p = find_slug(body.get("slug", ""))
             nome = str(body.get("nome", "")).strip()
             if p is None or not nome:
-                raise KeyError("pessoa não encontrada")
+                raise KeyError(tr("person not found"))
             with LOCK:
                 if ata.slugify(nome) not in ata.person_keys(p):
                     text = p["path"].read_text()
@@ -1098,7 +1103,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "people/arquivar":  # {"slug"}
             p = find_slug(body.get("slug", ""))
             if p is None:
-                raise KeyError("pessoa não encontrada")
+                raise KeyError(tr("person not found"))
             with LOCK:
                 ata.archive_person(p)
             return {"ok": True}
@@ -1107,17 +1112,17 @@ class Handler(BaseHTTPRequestHandler):
         if route == "people/distintos":  # {"a": slug, "b": slug}: not the same person, don't ask again
             a, b = find_slug(body.get("a", "")), find_slug(body.get("b", ""))
             if a is None or b is None:
-                raise KeyError("pessoa não encontrada")
+                raise KeyError(tr("person not found"))
             with LOCK:
                 ata.mark_distinct(a["path"].stem, b["path"].stem)
             return {"ok": True}
         if route == "updates/gerar":
             de, ate = body.get("de", ""), body.get("ate", "")
             if not (re.fullmatch(r"\d{4}-\d{2}-\d{2}", de) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", ate)):
-                raise ValueError("datas devem ser AAAA-MM-DD")
+                raise ValueError(tr("dates must be YYYY-MM-DD"))
             fmt = body.get("formato") if body.get("formato") in ata.UPDATE_FORMATS else "state-of-me"
-            run_ata("semana", "--de", de, "--ate", ate, "--formato", fmt,
-                    "--para", str(body.get("para") or ""), "--notas", str(body.get("notas") or ""))
+            run_ata("week", "--from", de, "--to", ate, "--format", fmt,
+                    "--for", str(body.get("para") or ""), "--notes", str(body.get("notas") or ""))
             return {"id": f"{de}_{ate}_{fmt}"}
         if route.startswith("update/"):  # save an edit
             f = update_file(route[7:])
@@ -1128,33 +1133,33 @@ class Handler(BaseHTTPRequestHandler):
         if route.startswith("briefing/"):
             p = find_slug(route[9:])
             if p is None:
-                raise KeyError("pessoa não encontrada")
+                raise KeyError(tr("person not found"))
             run_ata("briefing", p["nome"])
             return {"ok": True}
         if route == "speaker":
             note = ata.MEETINGS / f"{body.get('stem', '')}.md"
             if not note.exists() or "/" in body.get("stem", ""):
-                raise KeyError("reunião não encontrada")
+                raise KeyError(tr("meeting not found"))
             pairs = body.get("nomes") if isinstance(body.get("nomes"), list) else [body]
             args = []
             for x in pairs:
                 label, name = str(x.get("label", "")).strip(), str(x.get("name", "")).strip()
                 if not label or not name:
-                    raise ValueError("falta o nome")
+                    raise ValueError(tr("the name is missing"))
                 args += [label, name]
             run_ata("name", str(note), *args)
             return {"ok": True}
         if route == "refresh":
             note = ata.MEETINGS / f"{body.get('stem', '')}.md"
             if not note.exists():
-                raise KeyError("reunião não encontrada")
+                raise KeyError(tr("meeting not found"))
             run_ata("refresh", str(note))
             return {"ok": True}
         if route == "notes/append":
             return {"slug": append_note(body.get("pessoa", ""), body.get("texto", ""))}
         if route == "ask":
             return ask(body.get("question", ""), body.get("session") or None)
-        raise KeyError("rota desconhecida")
+        raise KeyError(tr("unknown route"))
 
 
 def serve(module, port=0, open_browser=True):

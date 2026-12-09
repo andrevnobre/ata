@@ -85,18 +85,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         center.delegate = self
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Notif.suggest,
-                                   actions: [UNNotificationAction(identifier: Notif.recordAction, title: "Gravar")],
+                                   actions: [UNNotificationAction(identifier: Notif.recordAction, title: L("Record"))],
                                    intentIdentifiers: []),
             UNNotificationCategory(identifier: Notif.ended,
-                                   actions: [UNNotificationAction(identifier: Notif.stopAction, title: "Parar já"),
-                                             UNNotificationAction(identifier: Notif.keepAction, title: "Continuar a gravar")],
+                                   actions: [UNNotificationAction(identifier: Notif.stopAction, title: L("Stop now")),
+                                             UNNotificationAction(identifier: Notif.keepAction, title: L("Keep recording"))],
                                    intentIdentifiers: []),
             UNNotificationCategory(identifier: Notif.doneReview,
-                                   actions: [UNNotificationAction(identifier: Notif.reviewAction, title: "Rever")],
+                                   actions: [UNNotificationAction(identifier: Notif.reviewAction, title: L("Review"))],
                                    intentIdentifiers: []),
             UNNotificationCategory(identifier: Notif.briefing,
-                                   actions: [UNNotificationAction(identifier: Notif.briefingAction, title: "Ver briefing"),
-                                             UNNotificationAction(identifier: Notif.recordAction, title: "Gravar")],
+                                   actions: [UNNotificationAction(identifier: Notif.briefingAction, title: L("See briefing")),
+                                             UNNotificationAction(identifier: Notif.recordAction, title: L("Record"))],
                                    intentIdentifiers: []),
         ])
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -119,8 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         let missing = Pipeline.missingDependencies()
         if !missing.isEmpty {
             NSLog("ata: missing dependencies: %@", missing.joined(separator: ", "))
-            notify(id: "setup", category: Notif.failed, title: "Falta concluir a instalação do Ata",
-                   body: "Abra o menu do Ata → Concluir instalação… (transcrição local e modelos).")
+            notify(id: "setup", category: Notif.failed, title: L("Ata's setup isn't finished"),
+                   body: L("Open Ata's menu → Finish setup… (local transcription and models)."))
         }
     }
 
@@ -131,7 +131,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         var error: NSDictionary?
         NSAppleScript(source: script)?.executeAndReturnError(&error)
         if error != nil {
-            showAlert("Não foi possível abrir o Terminal", "Corra no Terminal:\n\nbash '\(Paths.setupScript.path)'")
+            showAlert(L("Couldn't open Terminal"), L("Run in Terminal:") + "\n\nbash '\(Paths.setupScript.path)'")
         }
     }
 
@@ -164,8 +164,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         guard recorder == nil else { return }
         Task { @MainActor in
             guard await MeetingRecorder.requestMicrophoneAccess() else {
-                showAlert("Sem acesso ao microfone",
-                          "Ative o Ata em Definições do Sistema → Privacidade e Segurança → Microfone.")
+                showAlert(L("No access to the microphone"),
+                          L("Turn Ata on in System Settings → Privacy & Security → Microphone."))
                 return
             }
             let folder = Paths.recordings.appendingPathComponent(MeetingRecorder.folderName())
@@ -174,10 +174,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 try rec.start()
             } catch {
                 try? FileManager.default.removeItem(at: folder)
-                showAlert("Não foi possível gravar",
-                          error.localizedDescription
-                            + "\n\nConfirme em Definições do Sistema → Privacidade e Segurança que o Ata tem acesso a "
-                            + "Microfone e a Gravação de áudio do sistema.")
+                showAlert(L("Couldn't record"),
+                          error.localizedDescription + "\n\n"
+                            + L("Check in System Settings → Privacy & Security that Ata has access to Microphone and System Audio Recording."))
                 return
             }
             recorder = rec
@@ -273,12 +272,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         UserDefaults.standard.set(start, forKey: Defaults.weeklyDone)
         let id = "\(start)_\(end)_state-of-me"
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let ok = Pipeline.runAta(["semana", "--de", start, "--ate", end, "--formato", "state-of-me"])
+            let ok = Pipeline.runAta(["week", "--from", start, "--to", end, "--format", "state-of-me"])
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard ok else { return }
-                    self?.notify(id: "weekly-\(start)", category: Notif.weekly, title: "A atualização da semana está pronta",
-                                 body: "Um “State of me” desta semana, a partir das reuniões e compromissos. Clique para rever.",
+                    self?.notify(id: "weekly-\(start)", category: Notif.weekly, title: L("This week's update is ready"),
+                                 body: L("A “State of me” for this week, from the meetings and commitments. Click to review."),
                                  info: ["route": "#/atualizacao/" + id])
                 }
             }
@@ -298,9 +297,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     self?.notify(id: "briefing-\(meeting.id)", category: Notif.briefing,
-                                 title: "1:1 com \(person.name) às \(time)",
-                                 body: ready ? "O briefing está pronto. Clique para o ver."
-                                             : "Clique para ver o que tem sobre \(person.name).",
+                                 title: L("1:1 with {name} at {time}", ["name": person.name, "time": time]),
+                                 body: ready ? L("The briefing is ready. Click to see it.")
+                                             : L("Click to see what there is about {name}.", ["name": person.name]),
                                  info: ["route": Self.personRoute(queries)])
                 }
             }
@@ -331,8 +330,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if recorder == nil {
             if wasEmpty && !apps.isEmpty && suggestEnabled {
                 notify(id: Notif.suggest, category: Notif.suggest,
-                       title: "\(apps.joined(separator: ", ")) está a usar o microfone",
-                       body: "Clique para gravar esta reunião.")
+                       title: L("{apps} is using the microphone", ["apps": apps.joined(separator: ", ")]),
+                       body: L("Click to record this meeting."))
             }
             if apps.isEmpty {
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Notif.suggest])
@@ -347,8 +346,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 MainActor.assumeIsolated {
                     guard let self, self.recorder != nil, self.micApps.isEmpty, !self.endedNotified else { return }
                     self.endedNotified = true
-                    self.warnThenStop(title: "A chamada terminou",
-                                      reason: "a chamada terminou",
+                    self.warnThenStop(title: L("The call ended"),
+                                      reason: L("the call ended"),
                                       cutAt: endedAt + 30) { [weak self] in self?.micApps.isEmpty == true }
                 }
             }
@@ -365,12 +364,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if let silent = rec.secondsSinceOthersHeard, rec.secondsOthersHeard >= Self.othersHeardMinimum,
            silent >= Self.othersSilentLimit - Self.autoStopGrace {
             let cut = (rec.othersLastHeardAt ?? 0) + 60
-            warnThenStop(title: "Ninguém fala na chamada há \(Int(silent / 60)) min",
-                         reason: "ninguém falava na chamada há \(Int(Self.othersSilentLimit / 60)) min",
+            warnThenStop(title: L("No one has spoken in the call for {n} min", ["n": Int(silent / 60)]),
+                         reason: L("no one had spoken in the call for {n} min", ["n": Int(Self.othersSilentLimit / 60)]),
                          cutAt: cut) { [weak rec] in (rec?.secondsSinceOthersHeard ?? 0) >= Self.othersSilentLimit }
         } else if Date().timeIntervalSince(started) >= Self.maxRecording - Self.autoStopGrace {
-            warnThenStop(title: "A gravação vai em \(Int(Self.maxRecording / 3600)) h",
-                         reason: "chegou às \(Int(Self.maxRecording / 3600)) h", cutAt: nil) { true }
+            warnThenStop(title: L("The recording is at {n} h", ["n": Int(Self.maxRecording / 3600)]),
+                         reason: L("it reached {n} h", ["n": Int(Self.maxRecording / 3600)]), cutAt: nil) { true }
         }
     }
 
@@ -382,7 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         autoStopPending = true
         pendingCut = cutAt
         notify(id: Notif.ended, category: Notif.ended, title: title,
-               body: "Paro a gravação daqui a \(Int(Self.autoStopGrace / 60)) min. Ainda estás em reunião? Continuar a gravar.")
+               body: L("I'll stop recording in {n} min. Still in the meeting? Keep recording.", ["n": Int(Self.autoStopGrace / 60)]))
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.autoStopGrace) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.recorder === rec else { return }
@@ -395,8 +394,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 NSLog("ata: stopping by itself: %@", reason)
                 if let cutAt { self.setEnd(cutAt, in: rec.folder) }
                 self.stopRecording()
-                self.notify(id: UUID().uuidString, category: Notif.done, title: "Parei a gravação",
-                            body: "Porque \(reason). A processar a reunião.")
+                self.notify(id: UUID().uuidString, category: Notif.done, title: L("I stopped the recording"),
+                            body: L("Because {reason}. Processing the meeting.", ["reason": reason]))
             }
         }
     }
@@ -427,19 +426,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     private func notifyResult(_ result: PipelineResult) {
         NSLog("ata: pipeline ok=%d note=%@ log=%@", result.ok ? 1 : 0, result.notePath ?? "-", result.log.path)
         if result.discarded {
-            notify(id: UUID().uuidString, category: Notif.done, title: "Gravação vazia descartada",
-                   body: "Não foi detetada fala, por isso não foi criada nenhuma nota.", info: [:])
+            notify(id: UUID().uuidString, category: Notif.done, title: L("Empty recording discarded"),
+                   body: L("No speech was detected, so no note was made."), info: [:])
         } else if result.ok, let path = result.notePath, result.review > 0 {
-            let things = result.review == 1 ? "1 coisa" : "\(result.review) coisas"
-            notify(id: UUID().uuidString, category: Notif.doneReview, title: "✓ \(result.title ?? "Reunião guardada")",
-                   body: "Nota guardada. Há \(things) para rever (vozes, pessoas, compromissos).",
+            let saved = result.title ?? L("Meeting saved")
+            notify(id: UUID().uuidString, category: Notif.doneReview, title: "✓ \(saved)",
+                   body: result.review == 1
+                       ? L("Note saved. There's 1 thing to review (voices, people, commitments).")
+                       : L("Note saved. There are {n} things to review (voices, people, commitments).", ["n": result.review]),
                    info: ["path": path, "route": "#/rever"])
         } else if result.ok, let path = result.notePath {
-            notify(id: UUID().uuidString, category: Notif.done, title: "✓ \(result.title ?? "Reunião guardada")",
-                   body: "Nota guardada no second brain. Clique para abrir.", info: ["path": path])
+            notify(id: UUID().uuidString, category: Notif.done, title: "✓ \(result.title ?? L("Meeting saved"))",
+                   body: L("Note saved in the second brain. Click to open."), info: ["path": path])
         } else {
-            notify(id: UUID().uuidString, category: Notif.failed, title: "Falhou o processamento da reunião",
-                   body: "O áudio foi mantido. Clique para ver o log.", info: ["path": result.log.path])
+            notify(id: UUID().uuidString, category: Notif.failed, title: L("Processing the meeting failed"),
+                   body: L("The audio was kept. Click to see the log."), info: ["path": result.log.path])
         }
     }
 
@@ -528,73 +529,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         handlers.removeAll(keepingCapacity: true)
 
         if !Pipeline.missingDependencies().isEmpty {
-            menu.addItem(item("Concluir instalação…") { [weak self] in self?.runSetup() })
+            menu.addItem(item(L("Finish setup…")) { [weak self] in self?.runSetup() })
             menu.addItem(.separator())
         }
         if recorder != nil {
-            menu.addItem(disabled("● A gravar: \(statusItem.button?.title.trimmingCharacters(in: .whitespaces) ?? "")"))
-            menu.addItem(item("Parar e processar", key: "s") { [weak self] in self?.stopRecording() })
+            menu.addItem(disabled(L("● Recording: {time}", ["time": statusItem.button?.title.trimmingCharacters(in: .whitespaces) ?? ""])))
+            menu.addItem(item(L("Stop and process"), key: "s") { [weak self] in self?.stopRecording() })
         } else {
             if !micApps.isEmpty {
-                menu.addItem(disabled("Microfone em uso: \(micApps.joined(separator: ", "))"))
+                menu.addItem(disabled(L("Microphone in use: {apps}", ["apps": micApps.joined(separator: ", ")])))
             }
-            menu.addItem(item("Gravar reunião", key: "r") { [weak self] in self?.startRecording() })
+            menu.addItem(item(L("Record meeting"), key: "r") { [weak self] in self?.startRecording() })
         }
 
         if !inFlight.isEmpty {
             let n = inFlight.count
-            menu.addItem(disabled(n == 1 ? "A processar 1 gravação…" : "A processar \(n) gravações…"))
+            menu.addItem(disabled(n == 1 ? L("Processing 1 recording…")
+                                         : L("Processing {n} recordings…", ["n": n])))
         }
         let pending = pendingRecordings()
         if !pending.isEmpty {
-            menu.addItem(item("Processar gravações pendentes (\(pending.count))") { [weak self] in
+            menu.addItem(item(L("Process pending recordings ({n})", ["n": pending.count])) { [weak self] in
                 pending.forEach { self?.process(folder: $0) }
             })
         }
 
         menu.addItem(.separator())
-        menu.addItem(item("Abrir o Ata", key: "o") { [weak self] in self?.brainWindow.show() })
+        menu.addItem(item(L("Open Ata"), key: "o") { [weak self] in self?.brainWindow.show() })
         if calendarEnabled, let next = calendar.next() {
             let time = next.start.formatted(date: .omitted, time: .shortened)
-            let label = "Próxima: \(time) · \(next.title)"
+            let label = L("Next: {time} · {title}", ["time": time, "title": next.title])
             if next.isOneOnOne, let person = next.others.first {
                 let route = Self.personRoute([person.email, person.name].compactMap { $0 })
-                menu.addItem(item(label + " (ver pessoa)") { [weak self] in self?.brainWindow.show(route: route) })
+                menu.addItem(item(label + " " + L("(see person)")) { [weak self] in self?.brainWindow.show(route: route) })
             } else {
                 menu.addItem(disabled(label))
             }
         }
-        let recent = NSMenuItem(title: "Reuniões recentes", action: nil, keyEquivalent: "")
+        let recent = NSMenuItem(title: L("Recent meetings"), action: nil, keyEquivalent: "")
         recent.submenu = recentMeetingsMenu()
         menu.addItem(recent)
-        menu.addItem(item("Abrir second brain") {
+        menu.addItem(item(L("Open the second brain folder")) {
             try? FileManager.default.createDirectory(at: Paths.meetings, withIntermediateDirectories: true)
             NSWorkspace.shared.open(Paths.brain)
         })
-        menu.addItem(item("Perguntar ao Claude…") { [weak self] in self?.openClaude() })
-        menu.addItem(item("Exportar o second brain…") { [weak self] in self?.exportBrain() })
+        menu.addItem(item(L("Ask…")) { [weak self] in self?.brainWindow.show(route: "#/perguntar") })
+        if ["", "claude-code"].contains(Config.value("ATA_LLM_PROVIDER") ?? "") {  // the agent that reads the folder
+            menu.addItem(item(L("Open in Claude Code…")) { [weak self] in self?.openClaude() })
+        }
+        menu.addItem(item(L("Export the second brain…")) { [weak self] in self?.exportBrain() })
 
         menu.addItem(.separator())
-        menu.addItem(toggle("Resumir com o Claude", on: summaryEnabled) { [weak self] in
+        menu.addItem(toggle(L("Summarize meetings"), on: summaryEnabled) { [weak self] in
             self?.summaryEnabled.toggle()
         })
-        menu.addItem(toggle("Sugerir gravação quando uma app usa o microfone", on: suggestEnabled) { [weak self] in
+        menu.addItem(toggle(L("Suggest recording when an app uses the microphone"), on: suggestEnabled) { [weak self] in
             self?.suggestEnabled.toggle()
         })
-        menu.addItem(toggle("Usar o calendário (briefing antes das 1:1)", on: calendarEnabled) { [weak self] in
+        menu.addItem(toggle(L("Use the calendar (briefing before 1:1s)"), on: calendarEnabled) { [weak self] in
             guard let self else { return }
             self.calendarEnabled.toggle()
             self.calendarEnabled ? self.calendar.start() : self.calendar.stop()
         })
-        menu.addItem(toggle("Preparar a atualização da semana à sexta", on: weeklyEnabled) { [weak self] in
+        menu.addItem(toggle(L("Prepare the week's update on Fridays"), on: weeklyEnabled) { [weak self] in
             self?.weeklyEnabled.toggle()
         })
-        menu.addItem(toggle("Abrir ao iniciar sessão", on: SMAppService.mainApp.status == .enabled) { [weak self] in
+        menu.addItem(toggle(L("Open at login"), on: SMAppService.mainApp.status == .enabled) { [weak self] in
             self?.toggleLoginItem()
         })
 
         menu.addItem(.separator())
-        menu.addItem(item("Sair", key: "q") {
+        menu.addItem(item(L("Quit"), key: "q") {
             // applicationWillTerminate stops an active recording; its audio is kept as "pending".
             NSApp.terminate(nil)
         })
@@ -607,7 +612,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             .filter { $0.pathExtension == "md" }
             .sorted { $0.lastPathComponent > $1.lastPathComponent }
             .prefix(12)
-        if notes.isEmpty { submenu.addItem(disabled("Ainda não há reuniões")) }
+        if notes.isEmpty { submenu.addItem(disabled(L("No meetings yet"))) }
         for note in notes {
             submenu.addItem(item(Self.menuLabel(for: note)) { [weak self] in self?.openNote(note) })
         }
@@ -653,12 +658,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             let (ok, output) = Pipeline.runAtaOutput(["migrate"])
             DispatchQueue.main.async {
                 if ok {
-                    self?.notify(id: "migrate", category: Notif.done, title: "Second brain convertido",
-                                 body: "Pastas e campos passam a ter nomes em inglês; o conteúdo não mudou. "
-                                     + "Há uma cópia completa de antes em ~/.local/share/ata/backups.")
+                    self?.notify(id: "migrate", category: Notif.done, title: L("Second brain converted"),
+                                 body: L("Folders and fields now have English names; the content didn't change. There's a full copy from before in ~/.local/share/ata/backups."))
                 } else {
-                    self?.showAlert("Não foi possível converter o second brain",
-                                    String(output.suffix(400)) + "\n\nCorra no Terminal: ata migrate")
+                    self?.showAlert(L("Couldn't convert the second brain"),
+                                    String(output.suffix(400)) + "\n\n" + L("Run in Terminal:") + " ata migrate")
                 }
             }
         }
@@ -666,8 +670,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     /// Everything in the second brain as one .zip in Downloads, shown in Finder.
     private func exportBrain() {
-        notify(id: "export", category: Notif.done, title: "A exportar o second brain…",
-               body: "Notas, pessoas, compromissos, áudio e vozes num .zip em Transferências.")
+        notify(id: "export", category: Notif.done, title: L("Exporting the second brain…"),
+               body: L("Notes, people, commitments, audio and voices in a .zip in Downloads."))
         let downloads = Paths.home.appendingPathComponent("Downloads").path
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let (ok, output) = Pipeline.runAtaOutput(["export", "--out", downloads])
@@ -676,7 +680,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 if ok, let path {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                 } else {
-                    self?.showAlert("A exportação falhou", String(output.suffix(400)))
+                    self?.showAlert(L("The export failed"), String(output.suffix(400)))
                 }
             }
         }
@@ -702,7 +706,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 try SMAppService.mainApp.register()
             }
         } catch {
-            showAlert("Não foi possível alterar o arranque automático", error.localizedDescription)
+            showAlert(L("Couldn't change opening at login"), error.localizedDescription)
         }
     }
 
