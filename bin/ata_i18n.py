@@ -120,6 +120,9 @@ CATALOG = {
     "summarizing with {llm}…": ("a resumir com {llm}…", "resumindo com {llm}…"),
     "compressing the audio…": ("a comprimir o áudio…", "comprimindo o áudio…"),
     "to review: {what}": ("rever: {what}", "revisar: {what}"),
+    "not recording: `ata [title]` records only from a terminal (unknown command: {cmd})":
+        ("não gravo: `ata [título]` só grava a partir de um terminal (comando desconhecido: {cmd})",
+         "não vou gravar: `ata [título]` só grava a partir de um terminal (comando desconhecido: {cmd})"),
     "couldn't count what there is to review ({exc})": ("não consegui contar o que há para rever ({exc})",
                                                         "não consegui contar o que há para revisar ({exc})"),
     "this note has no transcript": ("esta nota não tem transcrição", None),

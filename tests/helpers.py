@@ -82,4 +82,5 @@ def summary(**fields):
     return base
 
 
-ata.log = lambda msg: None  # progress lines would clutter the test output
+for _name in ("ata", "ata_core", "ata_brain", "ata_pipeline", "ata_briefings", "ata_migrate"):
+    sys.modules[_name].log = lambda msg: None  # progress lines would clutter the test output

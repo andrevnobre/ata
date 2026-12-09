@@ -341,7 +341,12 @@ participants know you're recording.
 ## Layout
 
 ```
-bin/ata                     processing pipeline + CLI (Python 3, stdlib only)
+bin/ata                     the command line (Python 3, stdlib only)
+bin/ata_core.py             settings, the second brain's format, small helpers
+bin/ata_brain.py            people, commitments, decisions, teams, documents
+bin/ata_pipeline.py         recording → transcript → voices → summary → note
+bin/ata_briefings.py        briefings and the weekly update
+bin/ata_migrate.py          export, older second brains, the guide for agents
 bin/ata-diarize             speaker diarization + voice prints (sherpa-onnx, own virtualenv)
 bin/ata_server.py           local web server for the window (`ata serve`)
 bin/ata_llm.py              the LLM providers (Claude Code, Anthropic, OpenAI-compatible, Ollama)
