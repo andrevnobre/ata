@@ -851,7 +851,7 @@ def is_short_form(short, full):
     """'Inês' or 'Inês S.' of 'Inês Souza'; 'Inês Souza' of 'Inês de Souza Lima':
     same first name, fewer words, each of them (or its initial) in the long one, in order."""
     s, f = name_tokens(short), name_tokens(full)
-    if not s or len(s) >= len(f) or s[0] != f[0]:
+    if not s or len(s) > len(f) or s == f or s[0] != f[0]:  # "Inês S." has as many words as "Inês Souza"
         return False
     i = 0
     for t in s:

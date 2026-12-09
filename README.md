@@ -342,6 +342,9 @@ participants know you're recording.
 bin/ata                     processing pipeline + CLI (Python 3, stdlib only)
 bin/ata-diarize             speaker diarization + voice prints (sherpa-onnx, own virtualenv)
 bin/ata_server.py           local web server for the window (`ata serve`)
+bin/ata_llm.py              the LLM providers (Claude Code, Anthropic, OpenAI-compatible, Ollama)
+bin/ata_search.py           picks the notes to send with a question to an API model
+bin/ata_i18n.py             interface language (en, pt-PT, pt-BR)
 web/                        the window's page (HTML/CSS/JS, no build step)
 scripts/setup-deps.sh       dependencies, models, second brain (used by install.sh and the app)
 macos/Sources/AtaCore       recorder: mic + Core Audio process tap → WAV
@@ -350,7 +353,11 @@ macos/Sources/AtaBar        menu bar app, window (WKWebView), calendar (EventKit
 macos/scripts/build-app.sh  builds and signs Ata.app (BUNDLE=1 for a self-contained one)
 macos/scripts/make-dmg.sh   release .dmg, optionally signed and notarized
 templates/                  AGENTS.md for the second brain
+tests/                      unit tests, on a throwaway second brain
 ```
+
+Run the tests with `python3 -m unittest discover tests` (stdlib only; they never touch your
+second brain, config or Keychain).
 
 ## License
 

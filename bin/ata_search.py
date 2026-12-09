@@ -36,7 +36,15 @@ def terms(text):
 def chunks(text, size=CHUNK):
     """Split on paragraph boundaries into pieces of about `size` characters."""
     out, cur = [], ""
-    for para in text.split("\n\n"):
+    paras = []
+    for para in text.split("\n\n"):  # a paragraph too long by itself (text from a PDF) is cut at spaces
+        while len(para) > size:
+            cut = para.rfind(" ", 0, size)
+            cut = cut if cut > 0 else size
+            paras.append(para[:cut])
+            para = para[cut:].lstrip()
+        paras.append(para)
+    for para in paras:
         if cur and len(cur) + len(para) > size:
             out.append(cur)
             cur = ""
