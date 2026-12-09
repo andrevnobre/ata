@@ -1,5 +1,7 @@
 # ata
 
+[![CI](https://github.com/andrevnobre/ata/actions/workflows/ci.yml/badge.svg)](https://github.com/andrevnobre/ata/actions/workflows/ci.yml)
+
 Record your meetings on macOS, transcribe them **locally**, and file them as Markdown notes in a
 second brain you can query with an AI agent. Built for engineering managers: besides the notes, it keeps
 a page per person, the commitments everyone made, the decisions, and prepares your 1:1s.
