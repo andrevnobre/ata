@@ -837,7 +837,7 @@ class Handler(BaseHTTPRequestHandler):
             team.sort(key=lambda t: (t["ultima_reuniao"] or ""), reverse=True)
             known = ata.people()
             times = [team_summary(t, known, all_c) for t in ata.teams()]
-            return {"owner": ata.OWNER, "brain": str(ata.BRAIN), "team": team, "times": times,
+            return {"owner": ata.OWNER, "brain": str(ata.BRAIN).replace(str(Path.home()), "~", 1), "team": team, "times": times,
                     "abertos": sum(1 for c in all_c if not c["done"]),
                     "atrasados": sum(1 for c in all_c if c["overdue"]),
                     "reunioes": ms[:5]}

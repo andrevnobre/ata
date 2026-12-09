@@ -330,7 +330,7 @@ const views = {
       T("These people were talked about but weren't in the meetings, so they have no page. Follow the ones that matter."),
       r.mencionadas.map((m) => `<div class="card review-card row" data-nome="${esc(m.nome)}">
         <div class="body"><b>${esc(m.nome)}</b> <span class="muted small">${Tn(m.entradas.length, "in {n} meeting", "in {n} meetings")}</span>
-          <ul class="small muted">${m.entradas.slice(0, 2).map((e) => `<li>${meetingLink(e.stem, e.titulo)}${e.notas.length ? ": " + esc(e.notas.join(" · ")) : ""}</li>`).join("")}</ul></div>
+          <ul class="small muted">${m.entradas.slice(0, 2).map((e) => `<li>${meetingLink(e.stem, e.title)}${(e.notes || []).length ? ": " + esc(e.notes.join(" · ")) : ""}</li>`).join("")}</ul></div>
         <select data-act="e-alguem"><option value="">${T("It's someone I already know…")}</option></select>
         <button class="btn link" data-act="ignorar-nome">${T("Ignore")}</button>
         <button class="btn primary" data-act="acompanhar">${T("Follow")}</button></div>`).join("")));
@@ -499,7 +499,7 @@ const views = {
           </form>
           <h2>${T("Where the team works")}</h2>
           <div class="list">
-            <label class="item"><span class="body">${T("Jira projects")} <span class="muted small">${T("(keys, e.g. MOTOCROSS)")}</span></span><input type="text" id="jira" value="${esc(list(t.jira))}"></label>
+            <label class="item"><span class="body">${T("Jira projects")} <span class="muted small">${T("(keys, e.g. PAY)")}</span></span><input type="text" id="jira" value="${esc(list(t.jira))}"></label>
             <label class="item"><span class="body">${T("Confluence spaces")} <span class="muted small">${T("(keys)")}</span></span><input type="text" id="confluence" value="${esc(list(t.confluence))}"></label>
             <label class="item"><span class="body">${T("Slack channels")}</span><input type="text" id="slack" value="${esc(list(t.slack))}" placeholder="#team-…"></label>
             <label class="item"><span class="body">${T("Other names")} <span class="muted small">${T("(as it shows up in titles)")}</span></span><input type="text" id="aliases" value="${esc(list(t.aliases))}"></label>

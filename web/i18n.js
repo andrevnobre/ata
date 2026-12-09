@@ -9,7 +9,7 @@ const CATALOGS = {
     "(as it shows up in titles)": "(como aparece nos títulos)",
     "(comma-separated)": "(separados por vírgula)",
     "(keys)": "(chaves)",
-    "(keys, e.g. MOTOCROSS)": "(chaves, ex.: MOTOCROSS)",
+    "(keys, e.g. PAY)": "(chaves, ex.: PAY)",
     "(links to the calendar)": "(liga ao calendário)",
     "(optional, goes in as you write it)": "(opcional, entra tal como escreves)",
     "+ New team…": "+ Nova equipa…",
