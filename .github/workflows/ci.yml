@@ -10,20 +10,29 @@ permissions:
 
 jobs:
   python:
-    name: Python ${{ matrix.python }}
+    name: Python 3.13
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python: ["3.9", "3.13"]   # 3.9: the python3 that comes with macOS
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.13"
       - name: Compile
         run: python -m py_compile bin/ata bin/ata-diarize bin/*.py
       - name: Tests
         run: python -m unittest discover -v tests
+
+  python-macos:
+    name: Python (macOS's own python3)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        run: /usr/bin/python3 --version   # what ata runs with on a Mac without Homebrew Python
+      - name: Compile
+        run: /usr/bin/python3 -m py_compile bin/ata bin/ata-diarize bin/*.py
+      - name: Tests
+        run: /usr/bin/python3 -m unittest discover -v tests
 
   web:
     name: Web (syntax)
